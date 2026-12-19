@@ -15,12 +15,13 @@ import { useOrderSocket } from '../../hooks/useOrderSocket'
 import { useNetworkStatus } from '../../hooks/useNetworkStatus'
 import { OfflineBanner } from '../../components/OfflineBanner'
 import { CardSkeleton } from '../../components/CardSkeleton'
+import { OrderOptionField } from '../../components/OrderOptionField'
+import { PRIORITY_META, PRIORITY_OPTIONS } from '../../constants/orderPriority'
 import { useNotifications } from '../../hooks/useNotifications'
 
 // ─── Metadata ────────────────────────────────────────────────────────────────
 
 const STATUS_OPTIONS = ['yet_to_start', 'working', 'waiting_for_client', 'making', 'done', 'delivered', 'cancelled'] as const
-const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'urgent'] as const
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
   yet_to_start:       { label: 'Yet to Start',             color: '#6B7280', bg: '#F3F4F6' },
@@ -30,13 +31,6 @@ const STATUS_META: Record<string, { label: string; color: string; bg: string }> 
   done:               { label: 'Done',                      color: '#10B981', bg: '#ECFDF5' },
   delivered:          { label: 'Delivered',                 color: '#0D9488', bg: '#F0FDFA' },
   cancelled:          { label: 'Cancelled',                 color: '#EF4444', bg: '#FEF2F2' },
-}
-
-const PRIORITY_META: Record<string, { label: string; color: string; bg: string }> = {
-  low:    { label: 'Low',    color: '#6B7280', bg: '#F3F4F6' },
-  medium: { label: 'Medium', color: '#F59E0B', bg: '#FFFBEB' },
-  high:   { label: 'High',   color: '#8B5CF6', bg: '#F3E8FF' },
-  urgent: { label: 'Urgent', color: '#EF4444', bg: '#FEF2F2' },
 }
 
 function formatDueDate(dateStr: string | null): { text: string; overdue: boolean } | null {
@@ -576,21 +570,7 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           />
           
           <Text style={F.label}>Order Source</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 16 }}>
-            {['', 'amazon', 'b2b', 'store', 'whatsapp', 'online', 'google_ads', 'insta_ads', 'meta'].map(src => {
-              const isActive = orderSource === src
-              const label = src === '' ? 'None' : src === 'google_ads' ? 'Google Ads' : src === 'insta_ads' ? 'Insta Ads' : src.charAt(0).toUpperCase() + src.slice(1)
-              return (
-                <TouchableOpacity
-                  key={src}
-                  style={[F.chip, { minWidth: 60, justifyContent: 'center' }, isActive && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' }]}
-                  onPress={() => setOrderSource(src)}
-                >
-                  <Text style={[F.chipText, isActive && { color: '#0F172A', fontWeight: '600' }]}>{label}</Text>
-                </TouchableOpacity>
-              )
-            })}
-          </ScrollView>
+          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} style={F.input} />
 
           <Text style={F.label}>Customer Name *</Text>
           <TextInput
@@ -622,21 +602,15 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           />
 
           <View style={{ flexDirection: 'row', gap: 12, marginTop: 16, marginBottom: 8 }}>
-            <View style={{ flex: isAdmin ? 1.3 : 1 }}>
+            <View style={{ flex: 1 }}>
               <Text style={[F.label, { marginTop: 0 }]}>Priority</Text>
-              <View style={[F.chipRow, { gap: 6 }]}>
-                {PRIORITY_OPTIONS.map(p => (
-                  <TouchableOpacity key={p} style={[F.chip, { paddingHorizontal: 10, paddingVertical: 10 }, priority === p && { backgroundColor: PRIORITY_META[p].bg, borderColor: PRIORITY_META[p].bg }]} onPress={() => setPriority(p)}>
-                    <Text style={[F.chipText, { fontSize: 13 }, priority === p && { color: PRIORITY_META[p].color, fontWeight: '700' }]}>{p.charAt(0).toUpperCase() + p.slice(1)}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              <OrderOptionField field="priority" value={priority} onChange={setPriority} style={F.input} />
             </View>
 
             {isAdmin && (
-              <View style={{ flex: 0.7 }}>
+              <View style={{ flex: 1 }}>
                 <Text style={[F.label, { marginTop: 0 }]}>Order Value</Text>
-                <View style={[F.input, { flexDirection: 'row', alignItems: 'center', marginTop: 8 }, focusedField === 'orderValue' && { borderColor: '#6366F1', borderWidth: 1.5 }]}>
+                <View style={[F.input, { flexDirection: 'row', alignItems: 'center', minHeight: 52 }, focusedField === 'orderValue' && { borderColor: '#6366F1', borderWidth: 1.5 }]}>
                   <Text style={{ fontSize: 16, fontWeight: '700', color: '#475569', marginRight: 6 }}>₹</Text>
                   <TextInput
                     style={[{ flex: 1, fontSize: 16, color: '#0F172A', padding: 0 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
@@ -1405,9 +1379,6 @@ const F = StyleSheet.create({
   errorText: { fontSize: 14, color: '#DC2626', fontWeight: '600' },
   label: { fontSize: 13, fontWeight: '700', color: '#4B5563', marginBottom: 8, marginTop: 16, letterSpacing: 0.5 },
   input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 16, color: '#111827', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.02, shadowRadius: 3, elevation: 1 },
-  chipRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  chip: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, borderWidth: 1.5, borderColor: '#F3F4F6', backgroundColor: '#FFFFFF' },
-  chipText: { fontSize: 14, fontWeight: '600', color: '#6B7280' },
   assignList: { borderWidth: 1, borderColor: '#F3F4F6', borderRadius: 16, overflow: 'hidden', backgroundColor: '#FFFFFF', flexDirection: 'column', marginTop: 10 },
   assignRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#F9FAFB' },
   assignRowActive: { backgroundColor: '#F8FAFC' },

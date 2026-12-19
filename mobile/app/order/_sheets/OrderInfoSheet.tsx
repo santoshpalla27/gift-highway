@@ -11,6 +11,8 @@ import { staffPortalApi, getPortalURL, type PortalStatus } from '../../../servic
 import { useNetworkStatus } from '../../../hooks/useNetworkStatus'
 import { formatDate, fmt12hrStr, localDateStr, datePickerToIST, timePickerToIST } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
+import { OrderOptionField } from '../../../components/OrderOptionField'
+import { PRIORITY_META } from '../../../constants/orderPriority'
 
 function getInitials(name: string) {
   return name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2)
@@ -26,12 +28,6 @@ const STATUS_META: Record<string, { label: string; color: string; bg: string }> 
   cancelled:          { label: 'Cancelled',         color: '#EF4444', bg: '#FEF2F2' },
 }
 
-const PRIORITY_META: Record<string, { label: string; color: string; bg: string }> = {
-  low:    { label: 'Low',    color: '#6B7280', bg: '#F3F4F6' },
-  medium: { label: 'Medium', color: '#F59E0B', bg: '#FFFBEB' },
-  high:   { label: 'High',   color: '#8B5CF6', bg: '#F3E8FF' },
-  urgent: { label: 'Urgent', color: '#EF4444', bg: '#FEF2F2' },
-}
 
 // ─── Info Sheet (read-only view + portal management) ─────────────────────────
 
@@ -287,7 +283,6 @@ export function InfoSheet({ order, portal, onClose, onPortalChange, onArchived }
 
 // ─── Edit Order Sheet ─────────────────────────────────────────────────────────
 
-const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'urgent'] as const
 
 export function EditOrderSheet({ order, onClose, onSaved }: {
   order: Order
@@ -303,7 +298,7 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
   const [customerName, setCustomerName] = useState(order.customer_name)
   const [contactNumber, setContactNumber] = useState(order.contact_number ?? '')
   const [description, setDescription] = useState(order.description)
-  const [priority, setPriority] = useState(order.priority)
+  const [priority, setPriority] = useState<string>(order.priority)
   const [dueDate, setDueDate] = useState(order.due_date ?? '')
   const [dueTime, setDueTime] = useState(order.due_time ?? '')
   const [orderValue, setOrderValue] = useState(order.order_value != null ? String(order.order_value) : '')
@@ -382,21 +377,7 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           />
 
           <Text style={E.label}>Order Source</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 16 }}>
-            {['', 'amazon', 'b2b', 'store', 'whatsapp', 'online', 'google_ads', 'insta_ads', 'meta'].map(src => {
-              const isActive = orderSource === src
-              const label = src === '' ? 'None' : src === 'google_ads' ? 'Google Ads' : src === 'insta_ads' ? 'Insta Ads' : src.charAt(0).toUpperCase() + src.slice(1)
-              return (
-                <TouchableOpacity
-                  key={src}
-                  style={[E.chip, { minWidth: 60, justifyContent: 'center' }, isActive && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' }]}
-                  onPress={() => setOrderSource(src)}
-                >
-                  <Text style={[E.chipText, isActive && { color: '#0F172A', fontWeight: '600' }]}>{label}</Text>
-                </TouchableOpacity>
-              )
-            })}
-          </ScrollView>
+          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} style={E.input} />
 
           <Text style={E.label}>Customer Name *</Text>
           <TextInput
@@ -430,27 +411,15 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           />
 
           <View style={{ flexDirection: 'row', gap: 12, marginTop: 16, marginBottom: 8 }}>
-            <View style={{ flex: isAdmin ? 1.3 : 1 }}>
+            <View style={{ flex: 1 }}>
               <Text style={[E.label, { marginTop: 0 }]}>Priority</Text>
-              <View style={[E.chipRow, { gap: 6 }]}>
-                {PRIORITY_OPTIONS.map(p => (
-                  <TouchableOpacity
-                    key={p}
-                    style={[E.chip, { paddingHorizontal: 10, paddingVertical: 10 }, priority === p && { backgroundColor: PRIORITY_META[p].bg }]}
-                    onPress={() => setPriority(p)}
-                  >
-                    <Text style={[E.chipText, { fontSize: 13 }, priority === p && { color: PRIORITY_META[p].color, fontWeight: '700' }]}>
-                      {PRIORITY_META[p].label}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              <OrderOptionField field="priority" value={priority} onChange={setPriority} style={E.input} />
             </View>
 
             {isAdmin && (
-              <View style={{ flex: 0.7 }}>
+              <View style={{ flex: 1 }}>
                 <Text style={[E.label, { marginTop: 0 }]}>Order Value</Text>
-                <View style={[E.input, { flexDirection: 'row', alignItems: 'center', marginTop: 8 }, focusedField === 'orderValue' && { borderColor: '#6366F1', borderWidth: 1.5 }]}>
+                <View style={[E.input, { flexDirection: 'row', alignItems: 'center', minHeight: 52 }, focusedField === 'orderValue' && { borderColor: '#6366F1', borderWidth: 1.5 }]}>
                   <Text style={{ fontSize: 16, fontWeight: '700', color: '#475569', marginRight: 6 }}>₹</Text>
                   <TextInput
                     style={[{ flex: 1, fontSize: 16, color: '#0F172A', padding: 0 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
@@ -617,9 +586,6 @@ const E = StyleSheet.create({
   errorText: { fontSize: 13, color: '#DC2626', fontWeight: '500' },
   label: { fontSize: 14, fontWeight: '700', color: '#334155', marginBottom: 8, marginTop: 16 },
   input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: '#0F172A' },
-  chipRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  chip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  chipText: { fontSize: 14, fontWeight: '600', color: '#64748B' },
   assignList: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, overflow: 'hidden', backgroundColor: '#FFFFFF' },
   assignRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   assignRowActive: { backgroundColor: '#F8FAFC' },
