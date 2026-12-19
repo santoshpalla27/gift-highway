@@ -107,6 +107,12 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
             qc.invalidateQueries({ queryKey: ['dashboard'] })
           }
 
+          if (event.type === 'order.updated' && (
+            typeof event.payload?.is_archived === 'boolean' || event.payload?.deleted === true
+          )) {
+            qc.invalidateQueries({ queryKey: ['trash'] })
+          }
+
           if (event.type === 'order.event_added' && event.entity_id) {
             qc.invalidateQueries({ queryKey: ['orders', event.entity_id, 'events'] })
             qc.invalidateQueries({ queryKey: ['orders', event.entity_id] })

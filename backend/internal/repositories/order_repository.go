@@ -297,20 +297,28 @@ func (r *OrderRepository) UpdateStatus(ctx context.Context, id, status string) e
 
 // Archive marks an order as archived.
 func (r *OrderRepository) Archive(ctx context.Context, id, archivedBy string) error {
-	_, err := r.db.ExecContext(ctx, `
+	result, err := r.db.ExecContext(ctx, `
 		UPDATE orders SET is_archived=true, archived_at=NOW(), archived_by=$1, updated_at=NOW()
 		WHERE id=$2 AND is_archived=false
 	`, archivedBy, id)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err == nil && affected == 0 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 
 // Restore un-archives an order.
 func (r *OrderRepository) Restore(ctx context.Context, id string) error {
-	_, err := r.db.ExecContext(ctx, `
+	var orderNumber int
+	return r.db.GetContext(ctx, &orderNumber, `
 		UPDATE orders SET is_archived=false, archived_at=NULL, archived_by=NULL, updated_at=NOW()
-		WHERE id=$1
+		WHERE id=$1 AND is_archived=true
+		RETURNING order_number
 	`, id)
-	return err
 }
 
 // TrashOrder is a lightweight struct for the trash list.
@@ -350,36 +358,43 @@ func (r *OrderRepository) ListTrash(ctx context.Context, limit, offset int) ([]*
 	return orders, total, err
 }
 
-// PermanentDelete deletes an order and all related data from the database.
+// PermanentDelete deletes an archived order and all related data from the database.
 // All child tables have ON DELETE CASCADE so deleting the order handles everything.
-// R2 file keys are returned so the caller can delete them from storage.
-func (r *OrderRepository) PermanentDelete(ctx context.Context, id string) ([]string, error) {
+// The order number and R2 keys are returned for audit and storage cleanup.
+func (r *OrderRepository) PermanentDelete(ctx context.Context, id string) (int, []string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer tx.Rollback()
 
-	// Collect R2 keys before deletion
-	var r2Keys []string
-	var attKeys []string
-	if err := tx.SelectContext(ctx, &attKeys, `SELECT file_key FROM order_attachments WHERE order_id=$1`, id); err == nil {
-		r2Keys = append(r2Keys, attKeys...)
-	}
-	var portalKeys []string
-	if err := tx.SelectContext(ctx, &portalKeys, `SELECT s3_key FROM portal_attachments WHERE order_id=$1`, id); err == nil {
-		r2Keys = append(r2Keys, portalKeys...)
+	// Lock the archived row so restore and attachment writes cannot race deletion.
+	var orderNumber int
+	if err := tx.GetContext(ctx, &orderNumber, `
+		SELECT order_number FROM orders WHERE id=$1 AND is_archived=true FOR UPDATE
+	`, id); err != nil {
+		return 0, nil, err
 	}
 
-	// CASCADE handles all child rows — just delete the order
-	if _, err := tx.ExecContext(ctx, `DELETE FROM orders WHERE id=$1`, id); err != nil {
-		return nil, err
+	var r2Keys []string
+	if err := tx.SelectContext(ctx, &r2Keys, `
+		SELECT file_key FROM order_attachments WHERE order_id=$1
+		UNION ALL
+		SELECT s3_key FROM portal_attachments WHERE order_id=$1
+	`, id); err != nil {
+		return 0, nil, err
+	}
+
+	if err := tx.GetContext(ctx, &orderNumber, `
+		DELETE FROM orders WHERE id=$1 AND is_archived=true RETURNING order_number
+	`, id); err != nil {
+		return 0, nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return r2Keys, nil
+	return orderNumber, r2Keys, nil
 }
 
 // nullableStr converts an empty string to nil for nullable DB columns.

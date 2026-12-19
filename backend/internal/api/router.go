@@ -167,6 +167,11 @@ func NewRouter(cfg *config.Config, db *sqlx.DB) *gin.Engine {
 			// Orders routes
 			ordersGroup := protected.Group("/orders")
 			{
+				bulkOrders := ordersGroup.Group("/bulk", middleware.RequireRole("admin"))
+				bulkOrders.POST("/archive", orderHandler.BulkArchive)
+				bulkOrders.POST("/restore", orderHandler.BulkRestore)
+				bulkOrders.POST("/permanent-delete", orderHandler.BulkPermanentDelete)
+
 				ordersGroup.GET("", orderHandler.ListOrders)
 				ordersGroup.POST("", orderHandler.CreateOrder)
 				ordersGroup.GET("/trash", orderHandler.ListTrash)

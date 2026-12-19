@@ -2,19 +2,21 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/company/app/backend/internal/utils"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/company/app/backend/internal/config"
 	"github.com/company/app/backend/internal/models"
 	"github.com/company/app/backend/internal/repositories"
+	"github.com/company/app/backend/internal/utils"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 )
 
 type OrderService struct {
@@ -221,26 +223,42 @@ func (s *OrderService) ListTrash(ctx context.Context, limit, offset int) ([]*rep
 }
 
 func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id string) error {
-	// Fetch before deletion so we have the order_number for the audit row.
-	var orderNumber int
-	if s.auditSvc != nil {
-		if o, err := s.orderRepo.GetByID(ctx, id); err == nil {
-			orderNumber = o.OrderNumber
-		}
-	}
-
-	r2Keys, err := s.orderRepo.PermanentDelete(ctx, id)
+	r2Keys, err := s.DeleteArchivedOrder(ctx, id)
 	if err != nil {
 		return err
 	}
 	if len(r2Keys) > 0 && s.cfg != nil && s.cfg.R2AccountID != "" {
-		_ = s.deleteR2Objects(ctx, r2Keys)
-	}
-	if s.auditSvc != nil && orderNumber > 0 {
-		n := orderNumber
-		go s.auditSvc.MarkDeleted(n)
+		if err := s.deleteR2Objects(ctx, r2Keys); err != nil {
+			log.Warn().Err(err).Str("order_id", id).Msg("order attachment cleanup incomplete")
+		}
 	}
 	return nil
+}
+
+// DeleteArchivedOrder commits the deletion and returns its attachment keys.
+func (s *OrderService) DeleteArchivedOrder(ctx context.Context, id string) ([]string, error) {
+	orderNumber, keys, err := s.orderRepo.PermanentDelete(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil && orderNumber > 0 {
+		go s.auditSvc.MarkDeleted(orderNumber)
+	}
+	return keys, nil
+}
+
+// ScheduleDeletedOrderFileCleanup keeps batch responses independent of storage latency.
+func (s *OrderService) ScheduleDeletedOrderFileCleanup(keys []string) {
+	if len(keys) == 0 || s.cfg == nil || s.cfg.R2AccountID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := s.deleteR2Objects(ctx, keys); err != nil {
+			log.Warn().Err(err).Msg("bulk order attachment cleanup incomplete")
+		}
+	}()
 }
 
 func (s *OrderService) deleteR2Objects(ctx context.Context, keys []string) error {
@@ -257,11 +275,16 @@ func (s *OrderService) deleteR2Objects(ctx context.Context, keys []string) error
 	client := s3.NewFromConfig(r2cfg, func(o *s3.Options) {
 		o.BaseEndpoint = aws.String(endpoint)
 	})
+	var cleanupErr error
 	for _, key := range keys {
-		_, _ = client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		if key == "" {
+			continue
+		}
+		_, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(s.cfg.R2Bucket),
 			Key:    aws.String(key),
 		})
+		cleanupErr = errors.Join(cleanupErr, err)
 	}
-	return nil
+	return cleanupErr
 }

@@ -1,5 +1,16 @@
 import { apiClient } from './apiClient'
 
+export interface OrderBatchResult {
+  id: string
+  status: 'succeeded' | 'skipped' | 'failed'
+  reason?: string
+}
+
+interface OrderBatchResponse {
+  results: OrderBatchResult[]
+  reference?: string
+}
+
 export interface Order {
   id: string
   order_number: number
@@ -141,12 +152,27 @@ export const orderService = {
     await apiClient.post(`/orders/${id}/archive`)
   },
 
+  bulkArchive: async (ids: string[]): Promise<OrderBatchResponse> => {
+    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/archive', { ids })
+    return data
+  },
+
   restoreOrder: async (id: string): Promise<void> => {
     await apiClient.post(`/orders/${id}/restore`)
   },
 
+  bulkRestore: async (ids: string[]): Promise<OrderBatchResponse> => {
+    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/restore', { ids })
+    return data
+  },
+
   permanentDelete: async (id: string): Promise<void> => {
     await apiClient.delete(`/orders/${id}/permanent`)
+  },
+
+  bulkPermanentDelete: async (ids: string[]): Promise<OrderBatchResponse> => {
+    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/permanent-delete', { ids })
+    return data
   },
 
   listTrash: async (page = 1, limit = 50): Promise<{ orders: TrashOrder[]; total: number }> => {

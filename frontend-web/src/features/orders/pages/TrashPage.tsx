@@ -7,6 +7,8 @@ import { DateInput } from '../../../components/system/DateInput'
 import { formatDate, formatDateTime } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
 import { STATUS_META, STATUS_OPTIONS as STATUS_OPTION_KEYS } from '../../../constants/status'
+import { BulkOrderControls, OrderSelectionCheckbox } from '../components/BulkOrderControls'
+import { useBulkOrderAction } from '../hooks/useBulkOrderAction'
 
 const PAGE_LIMIT = 50
 
@@ -225,8 +227,8 @@ export function TrashPage() {
   const to   = Math.min(page * PAGE_LIMIT, total)
 
   useEffect(() => {
-    if (!isLoading && total > 0 && page > totalPages) gotoPage(totalPages)
-  }, [isLoading, total, page, totalPages])
+    if (data && page > totalPages) gotoPage(totalPages)
+  }, [data, page, totalPages])
 
   const filteredOrders = orders.filter(o => {
     const q = search.trim().toLowerCase()
@@ -239,6 +241,11 @@ export function TrashPage() {
     const matchesFrom = !dateFrom || (archivedMs !== null && archivedMs >= new Date(dateFrom + 'T00:00:00+05:30').getTime())
     const matchesTo   = !dateTo   || (archivedMs !== null && archivedMs <= new Date(dateTo   + 'T23:59:59.999+05:30').getTime())
     return matchesSearch && matchesStatus && matchesFrom && matchesTo
+  })
+  const bulk = useBulkOrderAction({
+    enabled: isAdmin && !deleteTarget && !actionLoading,
+    scope: JSON.stringify([user?.id, search, statusFilter, dateFrom, dateTo]),
+    orders: filteredOrders,
   })
 
   function showToast(msg: string) {
@@ -412,6 +419,7 @@ export function TrashPage() {
           )
         })()}
 
+        {isAdmin && <BulkOrderControls bulk={bulk} fromTrash />}
       </div>
 
       <div style={{ flex: 1, minHeight: 0, background: '#FFFFFF', border: '1px solid #E4E6EF', borderRadius: 16, overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,.06)', display: 'flex', flexDirection: 'column' }}>
@@ -443,27 +451,50 @@ export function TrashPage() {
             <table className="trash-table">
               <thead>
                 <tr>
+                  {bulk.selecting && (
+                    <th style={{ width: 44, textAlign: 'center', paddingLeft: 0, paddingRight: 0 }}>
+                      <OrderSelectionCheckbox
+                        label="Select all visible orders"
+                        checked={bulk.visibleCount > 0 && bulk.selectedOnPage === bulk.visibleCount}
+                        mixed={bulk.selectedOnPage > 0 && bulk.selectedOnPage < bulk.visibleCount}
+                        disabled={bulk.pending || bulk.visibleCount === 0}
+                        onChange={bulk.togglePage}
+                      />
+                    </th>
+                  )}
                   <th style={{ width: '22%' }}>Order ID</th>
                   <th style={{ width: '20%' }}>Order Description</th>
                   <th style={{ width: '130px' }}>Status</th>
                   <th style={{ width: '15%' }}>Archived By</th>
                   <th style={{ width: '150px' }}>Archived Date</th>
-                  <th style={{ width: '120px', textAlign: 'right' }}>Actions</th>
+                  {!bulk.selecting && <th style={{ width: '120px', textAlign: 'right' }}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {filteredOrders.map(order => {
                   const meta = STATUS_META[order.status] ?? STATUS_META.new
                   const busy = actionLoading === order.id
+                  const selected = bulk.isSelected(order.id)
                   return (
-                    <tr key={order.id}>
+                    <tr
+                      key={order.id}
+                      onClick={bulk.selecting ? () => bulk.toggle(order.id) : undefined}
+                      style={bulk.selecting ? { cursor: 'pointer', background: selected ? '#EEF2FF' : undefined } : undefined}
+                    >
+                      {bulk.selecting && (
+                        <td style={{ textAlign: 'center', paddingLeft: 0, paddingRight: 0 }}>
+                          <OrderSelectionCheckbox label={`Select order #${order.order_number}`} checked={selected} disabled={bulk.pending} onChange={() => bulk.toggle(order.id)} />
+                        </td>
+                      )}
                       <td>
-                        <button
+                        {bulk.selecting ? (
+                          <span style={{ fontWeight: 700, color: '#2563EB' }}>Order #{order.order_number}</span>
+                        ) : <button
                           onClick={() => navigate(`/orders/${order.id}`)}
                           style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontWeight: 700, fontSize: 13.5, color: '#2563EB', width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block', textAlign: 'left' }}
                         >
                           <span style={{ fontWeight: 700, color: '#2563EB' }}>Order #{order.order_number}</span>
-                        </button>
+                        </button>}
                       </td>
                       <td><span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#374151' }}>{order.order_description}</span></td>
                       <td>
@@ -478,11 +509,11 @@ export function TrashPage() {
                       </td>
                       <td><span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#6B7280' }}>{order.archived_by_name ?? '—'}</span></td>
                       <td style={{ color: '#6B7280', fontSize: 12.5 }}>{order.archived_at ? formatDateTime(order.archived_at) : '—'}</td>
-                      <td>
+                      {!bulk.selecting && <td>
                         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                           {isAdmin && (
                             <button
-                              disabled={busy}
+                              disabled={busy || bulk.pending}
                               onClick={() => handleRestore(order)}
                               style={{
                                 padding: '5px 12px', borderRadius: 7, fontSize: 12, fontWeight: 600,
@@ -495,7 +526,7 @@ export function TrashPage() {
                           )}
                           {isAdmin && (
                             <button
-                              disabled={busy}
+                              disabled={busy || bulk.pending}
                               onClick={() => setDeleteTarget(order)}
                               style={{
                                 padding: '5px 12px', borderRadius: 7, fontSize: 12, fontWeight: 600,
@@ -507,7 +538,7 @@ export function TrashPage() {
                             </button>
                           )}
                         </div>
-                      </td>
+                      </td>}
                     </tr>
                   )
                 })}

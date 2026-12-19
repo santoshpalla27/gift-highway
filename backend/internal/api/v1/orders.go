@@ -1,6 +1,9 @@
 package v1
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -361,16 +364,25 @@ func (h *OrderHandler) ArchiveOrder(c *gin.Context) {
 		return
 	}
 
-	if err := h.orderService.ArchiveOrder(c.Request.Context(), id, uid); err != nil {
+	if err := h.archiveOrder(c.Request.Context(), id, uid); errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusOK, gin.H{"message": "archived"})
+		return
+	} else if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to archive order"})
 		return
 	}
+	c.JSON(http.StatusOK, gin.H{"message": "archived"})
+}
 
-	if ev, err := h.eventService.Record(c.Request.Context(), id, &uid, models.EvtOrderArchived, nil); err == nil {
+func (h *OrderHandler) archiveOrder(ctx context.Context, id, uid string) error {
+	if err := h.orderService.ArchiveOrder(ctx, id, uid); err != nil {
+		return err
+	}
+	if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtOrderArchived, nil); err == nil {
 		h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, id, ev))
 	}
 	h.hub.Broadcast(realtime.NewEvent(realtime.EventOrderUpdated, id, gin.H{"id": id, "is_archived": true}))
-	c.JSON(http.StatusOK, gin.H{"message": "archived"})
+	return nil
 }
 
 func (h *OrderHandler) RestoreOrder(c *gin.Context) {
@@ -383,16 +395,22 @@ func (h *OrderHandler) RestoreOrder(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	uid := userID.(string)
 
-	if err := h.orderService.RestoreOrder(c.Request.Context(), id); err != nil {
+	if err := h.restoreOrder(c.Request.Context(), id, uid); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to restore order"})
 		return
 	}
+	c.JSON(http.StatusOK, gin.H{"message": "restored"})
+}
 
-	if ev, err := h.eventService.Record(c.Request.Context(), id, &uid, models.EvtOrderRestored, nil); err == nil {
+func (h *OrderHandler) restoreOrder(ctx context.Context, id, uid string) error {
+	if err := h.orderService.RestoreOrder(ctx, id); err != nil {
+		return err
+	}
+	if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtOrderRestored, nil); err == nil {
 		h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, id, ev))
 	}
 	h.hub.Broadcast(realtime.NewEvent(realtime.EventOrderUpdated, id, gin.H{"id": id, "is_archived": false}))
-	c.JSON(http.StatusOK, gin.H{"message": "restored"})
+	return nil
 }
 
 func (h *OrderHandler) ListTrash(c *gin.Context) {
@@ -431,11 +449,18 @@ func (h *OrderHandler) PermanentDelete(c *gin.Context) {
 		return
 	}
 
-	if err := h.orderService.PermanentDeleteOrder(c.Request.Context(), id); err != nil {
+	if err := h.orderService.PermanentDeleteOrder(c.Request.Context(), id); errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusConflict, gin.H{"error": "order is no longer in Trash"})
+		return
+	} else if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete order"})
 		return
 	}
 
-	h.hub.Broadcast(realtime.NewEvent(realtime.EventOrderUpdated, id, gin.H{"id": id, "deleted": true}))
+	h.broadcastPermanentDelete(id)
 	c.JSON(http.StatusOK, gin.H{"message": "permanently deleted"})
+}
+
+func (h *OrderHandler) broadcastPermanentDelete(id string) {
+	h.hub.Broadcast(realtime.NewEvent(realtime.EventOrderUpdated, id, gin.H{"id": id, "deleted": true}))
 }

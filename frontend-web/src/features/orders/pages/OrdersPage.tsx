@@ -4,6 +4,8 @@ import { DateInput } from '../../../components/system/DateInput'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useOrders } from '../hooks/useOrders'
 import { OrderModal } from '../components/OrderModal'
+import { BulkOrderControls, OrderSelectionCheckbox } from '../components/BulkOrderControls'
+import { useBulkOrderAction } from '../hooks/useBulkOrderAction'
 import { useAuthStore } from '../../../store/authStore'
 import { EmptyState } from '../../../components/system/EmptyState'
 import { TableSkeleton } from '../../../components/system/Skeleton'
@@ -207,6 +209,15 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
   const { data, isLoading } = useOrders(params)
   const allOrders = data?.orders ?? []
   const orders = unreadOnly ? allOrders.filter(o => (unreadByOrder.get(o.id) ?? 0) > 0) : allOrders
+  const isAdmin = user?.role === 'admin'
+  const selectionFilters = new URLSearchParams(searchParams)
+  selectionFilters.delete('page')
+  selectionFilters.sort()
+  const bulk = useBulkOrderAction({
+    enabled: isAdmin,
+    scope: JSON.stringify([user?.id, myOrdersOnly, selectionFilters.toString()]),
+    orders,
+  })
   const total = data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / limit))
 
@@ -215,8 +226,8 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
 
   // If the current page no longer exists (e.g. last row on page was deleted), jump back.
   useEffect(() => {
-    if (!isLoading && total > 0 && page > totalPages) gotoPage(totalPages)
-  }, [isLoading, total, page, totalPages])
+    if (data && page > totalPages) gotoPage(totalPages)
+  }, [data, page, totalPages])
 
   const hasFilters = !!(statusFilter || priorityFilter || assigneeRaw || unassignedParam || dueDateFrom || dueDateTo || overdueOnly || dueTodayOnly || unreadOnly || staleOnly)
 
@@ -608,6 +619,11 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
             Clear all
           </button>
         )}
+        {isAdmin && (
+          <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginInlineStart: 'clamp(20px, 7vw, 112px)' }}>
+            <BulkOrderControls bulk={bulk} />
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -616,6 +632,17 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
           <table className="orders-table">
             <thead>
               <tr>
+                {bulk.selecting && (
+                  <th style={{ width: 44, textAlign: 'center', background: '#F0F1F5', borderBottom: '1px solid #E4E6EF' }}>
+                    <OrderSelectionCheckbox
+                      label="Select all visible orders"
+                      checked={bulk.visibleCount > 0 && bulk.selectedOnPage === bulk.visibleCount}
+                      mixed={bulk.selectedOnPage > 0 && bulk.selectedOnPage < bulk.visibleCount}
+                      disabled={bulk.pending || bulk.visibleCount === 0}
+                      onChange={bulk.togglePage}
+                    />
+                  </th>
+                )}
                 <th style={{ padding: '10px 16px', textAlign: 'left', fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.5px', color: '#9CA3AF', background: '#F0F1F5', borderBottom: '1px solid #E4E6EF', whiteSpace: 'nowrap' }}>Order ID</th>
                 <th style={{ padding: '10px 16px', textAlign: 'left', fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.5px', color: '#9CA3AF', background: '#F0F1F5', borderBottom: '1px solid #E4E6EF', whiteSpace: 'nowrap' }}>Order Description</th>
                 <th style={{ padding: '10px 16px', textAlign: 'left', fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.5px', color: '#9CA3AF', background: '#F0F1F5', borderBottom: '1px solid #E4E6EF', whiteSpace: 'nowrap' }}>Status</th>
@@ -627,10 +654,10 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
             </thead>
             <tbody>
               {isLoading ? (
-                <TableSkeleton rows={7} cols={6} />
+                <TableSkeleton rows={7} cols={bulk.selecting ? 8 : 7} />
               ) : orders.length === 0 ? (
                 <tr style={{ background: '#FFFFFF', cursor: 'default' }}>
-                  <td colSpan={7}>
+                  <td colSpan={bulk.selecting ? 8 : 7}>
                     <EmptyState
                       title={hasFilters || search ? 'No matching orders' : myOrdersOnly ? 'No orders assigned to you' : 'No orders yet'}
                       description={hasFilters || search ? 'Try adjusting your filters.' : 'Create the first order to get started.'}
@@ -645,8 +672,18 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
                 const hoursDiff = Math.round((Date.now() - new Date(order.updated_at).getTime()) / 3_600_000)
                 const dateColor = hoursDiff < 5 ? '#111827' : '#6B7280'
 
+                const selected = bulk.isSelected(order.id)
                 return (
-                  <tr key={order.id} onClick={() => navigate(`/orders/${order.id}`)}>
+                  <tr
+                    key={order.id}
+                    onClick={() => bulk.selecting ? bulk.toggle(order.id) : navigate(`/orders/${order.id}`)}
+                    style={selected ? { background: '#EEF2FF' } : undefined}
+                  >
+                    {bulk.selecting && (
+                      <td style={{ textAlign: 'center', paddingLeft: 0, paddingRight: 0 }}>
+                        <OrderSelectionCheckbox label={`Select order #${order.order_number}`} checked={selected} disabled={bulk.pending} onChange={() => bulk.toggle(order.id)} />
+                      </td>
+                    )}
                     <td style={{ maxWidth: 120 }}>
                       <span style={{ fontWeight: 700, fontSize: 13.5, color: '#2563EB', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Order #{order.order_number}</span>
                     </td>
@@ -681,7 +718,7 @@ export function OrdersPage({ myOrdersOnly = false }: { myOrdersOnly?: boolean })
                     <td style={{ fontSize: 12.5, color: dateColor, fontWeight: dateColor === '#111827' ? 500 : 400 }}>
                       {updatedText}
                     </td>
-                    <td onClick={e => e.stopPropagation()}>
+                    <td onClick={bulk.selecting ? undefined : e => e.stopPropagation()}>
                       {(unreadByOrder.get(order.id) ?? 0) > 0 && (
                         <span style={{
                           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
