@@ -123,6 +123,9 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
           outline: none; transition: border-color 0.15s ease, box-shadow 0.15s ease;
         }
         .modal-input:focus { border-color: #94A3B8; box-shadow: 0 0 0 2px rgba(226,232,240,0.5); }
+        .order-value-input { appearance: textfield; }
+        .order-value-input::-webkit-inner-spin-button,
+        .order-value-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
         .modal-label { display: block; font-size: 13px; font-weight: 600; color: #475569; margin-bottom: 6px; }
         .assign-row {
           display: flex; align-items: center; justify-content: space-between;
@@ -235,7 +238,7 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                     fontSize: 14, fontWeight: 600, color: '#475569', pointerEvents: 'none', userSelect: 'none'
                   }}>₹</span>
                   <input
-                    className="modal-input"
+                    className="modal-input order-value-input"
                     style={{ paddingLeft: 28 }}
                     type="number"
                     min="0"

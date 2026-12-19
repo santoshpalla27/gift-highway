@@ -510,9 +510,13 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
   const handleSubmit = async () => {
     if (!isOnline) { setError("You're offline."); return }
     if (!orderDescription.trim() || !customerName.trim()) { setError('Order Description and Customer Name are required.'); return }
+    const parsedOrderValue = isAdmin && orderValue !== '' ? Number(orderValue) : null
+    if (parsedOrderValue !== null && !Number.isFinite(parsedOrderValue)) {
+      setError('Enter a valid order value.')
+      return
+    }
     setLoading(true); setError('')
     try {
-      const parsedOrderValue = isAdmin && orderValue.trim() !== '' ? parseFloat(orderValue) : null
       const payload = { order_description: orderDescription.trim(), order_source: orderSource || undefined, customer_name: customerName.trim(), contact_number: contactNumber.trim(), description: description.trim(), priority, assigned_to: assignedTo, due_date: dueDate || null, due_time: dueTime || null, order_value: isAdmin ? parsedOrderValue : undefined }
       if (isEdit) {
         await orderService.updateOrder(order!.id, payload)
@@ -637,8 +641,13 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
                   <TextInput
                     style={[{ flex: 1, fontSize: 16, color: '#0F172A', padding: 0 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
                     value={orderValue}
-                    onChangeText={setOrderValue}
-                    keyboardType="numeric"
+                    onChangeText={text => {
+                      const amount = text.replace(',', '.')
+                      if (/^[0-9]*(\.[0-9]{0,2})?$/.test(amount)) {
+                        setOrderValue(amount)
+                      }
+                    }}
+                    inputMode="decimal"
                     placeholder="e.g. 5000"
                     placeholderTextColor="#94A3B8"
                     onFocus={() => setFocusedField('orderValue')}
