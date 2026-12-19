@@ -21,6 +21,17 @@ import { useNotifications } from '../../hooks/useNotifications'
 
 const STATUS_OPTIONS = ['yet_to_start', 'working', 'waiting_for_client', 'making', 'done', 'delivered', 'cancelled'] as const
 const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'urgent'] as const
+const ORDER_SOURCE_OPTIONS: { value: string; label: string; icon: keyof typeof Ionicons.glyphMap; color: string; tint: string }[] = [
+  { value: '', label: 'None', icon: 'remove-circle-outline', color: '#475569', tint: '#F1F5F9' },
+  { value: 'amazon', label: 'Amazon', icon: 'logo-amazon', color: '#92400E', tint: '#FFF4DF' },
+  { value: 'b2b', label: 'B2B', icon: 'business-outline', color: '#4338CA', tint: '#EEF2FF' },
+  { value: 'store', label: 'Store', icon: 'storefront-outline', color: '#9A3412', tint: '#FFF1EB' },
+  { value: 'whatsapp', label: 'WhatsApp', icon: 'logo-whatsapp', color: '#15803D', tint: '#DCFCE7' },
+  { value: 'online', label: 'Online', icon: 'globe-outline', color: '#0F766E', tint: '#CCFBF1' },
+  { value: 'google_ads', label: 'Google Ads', icon: 'megaphone-outline', color: '#1D4ED8', tint: '#DBEAFE' },
+  { value: 'insta_ads', label: 'Insta Ads', icon: 'logo-instagram', color: '#BE185D', tint: '#FCE7F3' },
+  { value: 'meta', label: 'Meta', icon: 'infinite-outline', color: '#0369A1', tint: '#E0F2FE' },
+]
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
   yet_to_start:       { label: 'Yet to Start',             color: '#6B7280', bg: '#F3F4F6' },
@@ -576,21 +587,28 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           />
           
           <Text style={F.label}>Order Source</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 16 }}>
-            {['', 'amazon', 'b2b', 'store', 'whatsapp', 'online', 'google_ads', 'insta_ads', 'meta'].map(src => {
-              const isActive = orderSource === src
-              const label = src === '' ? 'None' : src === 'google_ads' ? 'Google Ads' : src === 'insta_ads' ? 'Insta Ads' : src.charAt(0).toUpperCase() + src.slice(1)
+          <View accessibilityRole="radiogroup" accessibilityLabel="Order Source" style={F.sourceGrid}>
+            {ORDER_SOURCE_OPTIONS.map(source => {
+              const selected = orderSource === source.value
               return (
-                <TouchableOpacity
-                  key={src}
-                  style={[F.chip, { minWidth: 60, justifyContent: 'center' }, isActive && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' }]}
-                  onPress={() => setOrderSource(src)}
-                >
-                  <Text style={[F.chipText, isActive && { color: '#0F172A', fontWeight: '600' }]}>{label}</Text>
-                </TouchableOpacity>
+                <View key={source.value} style={F.sourceCell}>
+                  <TouchableOpacity
+                    accessibilityRole="radio"
+                    accessibilityLabel={source.label}
+                    accessibilityState={{ checked: selected }}
+                    style={[F.sourceButton, selected && { backgroundColor: source.tint, borderColor: source.color }]}
+                    onPress={() => setOrderSource(source.value)}
+                  >
+                    <View style={[F.sourceIcon, { backgroundColor: selected ? '#FFFFFF' : source.tint }]}>
+                      <Ionicons name={source.icon} size={15} color={source.color} />
+                    </View>
+                    <Text style={[F.sourceText, selected && { color: source.color }]}>{source.label}</Text>
+                    {selected && <Ionicons name="checkmark" size={15} color={source.color} />}
+                  </TouchableOpacity>
+                </View>
               )
             })}
-          </ScrollView>
+          </View>
 
           <Text style={F.label}>Customer Name *</Text>
           <TextInput
@@ -1405,6 +1423,11 @@ const F = StyleSheet.create({
   errorText: { fontSize: 14, color: '#DC2626', fontWeight: '600' },
   label: { fontSize: 13, fontWeight: '700', color: '#4B5563', marginBottom: 8, marginTop: 16, letterSpacing: 0.5 },
   input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 16, color: '#111827', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.02, shadowRadius: 3, elevation: 1 },
+  sourceGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 },
+  sourceCell: { width: '50%', paddingHorizontal: 4, paddingBottom: 8 },
+  sourceButton: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8, paddingVertical: 7, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
+  sourceIcon: { width: 26, height: 26, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  sourceText: { flex: 1, color: '#334155', fontSize: 13, fontWeight: '700' },
   chipRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   chip: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, borderWidth: 1.5, borderColor: '#F3F4F6', backgroundColor: '#FFFFFF' },
   chipText: { fontSize: 14, fontWeight: '600', color: '#6B7280' },
