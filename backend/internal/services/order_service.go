@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -96,6 +97,13 @@ func (s *OrderService) GetOrder(ctx context.Context, id string) (*models.OrderWi
 	return s.orderRepo.GetByID(ctx, id)
 }
 
+func normalizeOrderSource(source string) string {
+	if strings.EqualFold(strings.TrimSpace(source), "meta") {
+		return "meta"
+	}
+	return source
+}
+
 func (s *OrderService) CreateOrder(ctx context.Context, createdBy string, req CreateOrderRequest) (*models.OrderWithNames, error) {
 	req.OrderDescription = utils.Strip(req.OrderDescription)
 	req.Description = utils.Strip(req.Description)
@@ -114,7 +122,7 @@ func (s *OrderService) CreateOrder(ctx context.Context, createdBy string, req Cr
 	o := &models.Order{
 		ID:               uuid.New().String(),
 		OrderDescription: req.OrderDescription,
-		OrderSource:      req.OrderSource,
+		OrderSource:      normalizeOrderSource(req.OrderSource),
 		Description:      req.Description,
 		CustomerName:     req.CustomerName,
 		ContactNumber:    req.ContactNumber,
@@ -137,6 +145,7 @@ func (s *OrderService) CreateOrder(ctx context.Context, createdBy string, req Cr
 
 func (s *OrderService) UpdateOrder(ctx context.Context, id string, req UpdateOrderRequest) error {
 	req.OrderDescription = utils.Strip(req.OrderDescription)
+	req.OrderSource = normalizeOrderSource(req.OrderSource)
 	req.Description = utils.Strip(req.Description)
 	req.CustomerName = utils.Strip(req.CustomerName)
 	req.ContactNumber = utils.Strip(req.ContactNumber)

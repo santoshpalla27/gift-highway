@@ -195,6 +195,7 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                 <option value="online">Online</option>
                 <option value="google_ads">Google Ads</option>
                 <option value="insta_ads">Insta Ads</option>
+                <option value="meta">Meta</option>
               </select>
             </div>
             <div>
