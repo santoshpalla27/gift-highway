@@ -29,7 +29,7 @@ const FAILURE_REASONS: ReadonlyMap<string, string> = new Map([
   ['server_error', 'The server could not complete this change. Check the backend log for details.'],
 ])
 
-const MAX_ORDERS_PER_REQUEST = 50
+const INITIAL_ORDERS_PER_REQUEST = 20
 
 const OPERATIONS = {
   archive: { run: orderService.bulkArchive, completed: 'moved to Trash', state: 'active' },
@@ -47,6 +47,7 @@ export function useBulkOrderAction({
   const queryClient = useQueryClient()
   const [selection, setSelection] = useState<Selection | null>(null)
   const [pending, setPending] = useState(false)
+  const [progress, setProgress] = useState<{ processed: number; total: number; refreshing: boolean } | null>(null)
   const [message, setMessage] = useState('')
   const [issues, setIssues] = useState<OrderBatchIssue[]>([])
   const submitting = useRef(false)
@@ -80,6 +81,7 @@ export function useBulkOrderAction({
     const requested = current.review
     submitting.current = true
     setPending(true)
+    setProgress({ processed: 0, total: requested.length, refreshing: false })
     setMessage('')
     setIssues([])
     const remaining = new Set(requested)
@@ -89,10 +91,19 @@ export function useBulkOrderAction({
     let succeeded = 0
     let skipped = 0
     let failed = 0
+    const queue = [...requested]
+    let batchSize = INITIAL_ORDERS_PER_REQUEST
     try {
-      for (let start = 0; start < requested.length; start += MAX_ORDERS_PER_REQUEST) {
-        const { results, reference } = await operation.run(requested.slice(start, start + MAX_ORDERS_PER_REQUEST))
-        for (const item of results) {
+      while (queue.length > 0) {
+        const batch = queue.splice(0, batchSize)
+        const awaiting = new Set(batch)
+        const notStarted: string[] = []
+        await operation.run(batch, (item, reference) => {
+          if (!awaiting.delete(item.id)) return
+          if (item.reason === 'batch_timeout' && batchSize > 1) {
+            notStarted.push(item.id)
+            return
+          }
           if (item.status === 'failed') {
             failed += 1
             details.set(item.id, {
@@ -113,11 +124,18 @@ export function useBulkOrderAction({
               if (permanentlyDeleting) purgeNotificationOrder(item.id)
             }
           }
+          setProgress({ processed: succeeded + skipped + failed, total: requested.length, refreshing: false })
+        })
+        if (awaiting.size) break
+        if (notStarted.length) {
+          batchSize = Math.max(1, Math.floor(batchSize / 2))
+          queue.unshift(...notStarted)
         }
       }
     } catch {
       // Keep unconfirmed and unsent orders selected if a request stops the batch.
     } finally {
+      setProgress({ processed: succeeded + skipped + failed, total: requested.length, refreshing: true })
       for (const id of remaining) {
         if (!details.has(id)) {
           details.set(id, {
@@ -127,11 +145,6 @@ export function useBulkOrderAction({
         }
       }
       setIssues([...details.values()])
-      updateCurrent(previous => remaining.size ? {
-        ...previous,
-        orders: new Map([...previous.orders].filter(([id]) => remaining.has(id))),
-        review: null,
-      } : null)
       const parts = [`${succeeded} ${operation.completed}.`]
       if (skipped) parts.push(`${skipped} skipped because they were no longer ${operation.state}.`)
       if (failed) parts.push(`${failed} failed and remain selected for retry.`)
@@ -142,8 +155,14 @@ export function useBulkOrderAction({
         ...(permanentlyDeleting ? ['notifications', 'notifications-activity', 'notifications-orders', 'notifications-order']
           .map(key => queryClient.invalidateQueries({ queryKey: [key] })) : []),
       ])
+      updateCurrent(previous => remaining.size ? {
+        ...previous,
+        orders: new Map([...previous.orders].filter(([id]) => remaining.has(id))),
+        review: null,
+      } : null)
       submitting.current = false
       setPending(false)
+      setProgress(null)
     }
   }
 
@@ -151,6 +170,7 @@ export function useBulkOrderAction({
     selecting: current !== null,
     action: current?.action ?? null,
     pending,
+    progress,
     message,
     issues,
     selectedCount,

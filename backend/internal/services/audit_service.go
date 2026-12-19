@@ -83,29 +83,57 @@ func (s *AuditService) AppendOrder(order *models.OrderWithNames) {
 // SyncOrder updates the full CSV row for an existing order.
 // Always called as a goroutine — never blocks the request path.
 func (s *AuditService) SyncOrder(order *models.OrderWithNames) {
+	s.SyncOrders(func(context.Context) ([]*models.OrderWithNames, error) {
+		return []*models.OrderWithNames{order}, nil
+	})
+}
+
+func (s *AuditService) SyncOrders(load func(context.Context) ([]*models.OrderWithNames, error)) {
+	s.updateAuditCSV("sync", func(ctx context.Context, data []byte) ([]byte, error) {
+		orders, err := load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.syncRows(data, orders), nil
+	})
+}
+
+func (s *AuditService) updateAuditCSV(action string, update func(context.Context, []byte) ([]byte, error)) {
 	if !s.enabled() {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Start the deadline once this update owns the CSV lock.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	client, err := s.newR2Client(ctx)
 	if err != nil {
-		log.Error().Err(err).Msg("audit: R2 client error on sync")
+		log.Error().Err(err).Str("action", action).Msg("audit: R2 client error")
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	existing := s.downloadCSV(ctx, client)
-	updated := s.syncRow(existing, order)
-	if err := s.uploadCSV(ctx, client, updated); err != nil {
-		log.Error().Err(err).Msg("audit: upload failed on sync")
-		s.sendWriteFailureAlert(err, "sync")
-	} else {
-		log.Info().Int("order_number", order.OrderNumber).Msg("audit: order row synced")
+	existing, err := s.readCSV(ctx, client)
+	if err != nil {
+		log.Error().Err(err).Str("action", action).Msg("audit: could not read existing CSV")
+		return
 	}
+	updated, err := update(ctx, existing)
+	if err != nil {
+		log.Error().Err(err).Str("action", action).Msg("audit: could not prepare CSV update")
+		return
+	}
+	if bytes.Equal(existing, updated) {
+		return
+	}
+	if err := s.uploadCSV(ctx, client, updated); err != nil {
+		log.Error().Err(err).Str("action", action).Msg("audit: CSV upload failed")
+		s.sendWriteFailureAlert(err, action)
+		return
+	}
+	log.Info().Str("action", action).Msg("audit: CSV updated")
 }
 
 // AuditStatus is returned by the status endpoint.
@@ -280,35 +308,38 @@ func (s *AuditService) newR2Client(ctx context.Context) (*s3.Client, error) {
 // downloadCSV fetches the master CSV from R2.
 // Returns a header-only CSV if the file doesn't exist or the schema doesn't match.
 func (s *AuditService) downloadCSV(ctx context.Context, client *s3.Client) []byte {
-	freshHeader := func() []byte {
-		var buf bytes.Buffer
-		w := csv.NewWriter(&buf)
-		_ = w.Write(csvHeader)
-		w.Flush()
-		return buf.Bytes()
+	data, err := s.readCSV(ctx, client)
+	if err == nil {
+		return data
 	}
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write(csvHeader)
+	w.Flush()
+	return buf.Bytes()
+}
 
+func (s *AuditService) readCSV(ctx context.Context, client *s3.Client) ([]byte, error) {
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.cfg.AuditR2Bucket),
 		Key:    aws.String(auditCSVKey),
 	})
 	if err != nil {
-		return freshHeader()
+		return nil, err
 	}
 	defer out.Body.Close()
 	data, err := io.ReadAll(out.Body)
 	if err != nil {
-		return freshHeader()
+		return nil, err
 	}
 
 	// Reject files whose header doesn't match the current schema to avoid column mismatches.
 	r := csv.NewReader(bytes.NewReader(data))
 	header, err := r.Read()
 	if err != nil || !headersMatch(header, csvHeader) {
-		log.Warn().Msg("audit: CSV schema mismatch — resetting to current schema")
-		return freshHeader()
+		return nil, fmt.Errorf("audit CSV header does not match the current schema")
 	}
-	return data
+	return data, nil
 }
 
 func headersMatch(a, b []string) bool {
@@ -344,7 +375,6 @@ func (s *AuditService) appendRow(existing []byte, row []string) []byte {
 	w.Flush()
 	return append(existing, rowBuf.Bytes()...)
 }
-
 
 func (s *AuditService) orderToRow(o *models.OrderWithNames) []string {
 	dueDateTime := ""
@@ -393,48 +423,28 @@ func to12h(t string) string {
 	return pt.Format("3:04 PM")
 }
 
-// MarkDeleted records the deletion timestamp on the row for the given order number.
-// Always called as a goroutine after permanent deletion from the DB.
-func (s *AuditService) MarkDeleted(orderNumber int) {
-	if !s.enabled() {
-		return
-	}
+// MarkOrdersDeleted records deletion timestamps in one audit CSV update.
+func (s *AuditService) MarkOrdersDeleted(orderNumbers []int) {
 	deletedAt := time.Now().In(ist).Format("02/01/2006 3:04 PM")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	client, err := s.newR2Client(ctx)
-	if err != nil {
-		log.Error().Err(err).Msg("audit: R2 client error on mark-deleted")
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	existing := s.downloadCSV(ctx, client)
-	updated := s.markDeletedRow(existing, orderNumber, deletedAt)
-	if err := s.uploadCSV(ctx, client, updated); err != nil {
-		log.Error().Err(err).Msg("audit: upload failed on mark-deleted")
-		s.sendWriteFailureAlert(err, "mark-deleted")
-	} else {
-		log.Info().Int("order_number", orderNumber).Msg("audit: order marked deleted in CSV")
-	}
+	s.updateAuditCSV("mark-deleted", func(_ context.Context, data []byte) ([]byte, error) {
+		return s.markDeletedRows(data, orderNumbers, deletedAt), nil
+	})
 }
 
-// syncRow finds the row matching order.OrderNumber and replaces it entirely.
-func (s *AuditService) syncRow(data []byte, order *models.OrderWithNames) []byte {
+// syncRows replaces existing CSV rows by order number.
+func (s *AuditService) syncRows(data []byte, orders []*models.OrderWithNames) []byte {
 	r := csv.NewReader(bytes.NewReader(data))
 	records, err := r.ReadAll()
 	if err != nil || len(records) < 2 {
 		return data
 	}
-	target := fmt.Sprintf("Order #%d", order.OrderNumber)
+	byTitle := make(map[string]*models.OrderWithNames, len(orders))
+	for _, order := range orders {
+		byTitle[fmt.Sprintf("Order #%d", order.OrderNumber)] = order
+	}
 	for i := 1; i < len(records); i++ {
-		if len(records[i]) > 0 && records[i][0] == target {
+		if order := byTitle[records[i][0]]; order != nil {
 			records[i] = s.orderToRow(order)
-			break
 		}
 	}
 	var buf bytes.Buffer
@@ -485,7 +495,7 @@ func (s *AuditService) filterByDateRange(data []byte, from, to time.Time) []byte
 }
 
 // markDeletedRow sets the deleted column to "yes" for the matching order_number row.
-func (s *AuditService) markDeletedRow(data []byte, orderNumber int, deletedAt string) []byte {
+func (s *AuditService) markDeletedRows(data []byte, orderNumbers []int, deletedAt string) []byte {
 	r := csv.NewReader(bytes.NewReader(data))
 	records, err := r.ReadAll()
 	if err != nil || len(records) < 2 {
@@ -503,14 +513,16 @@ func (s *AuditService) markDeletedRow(data []byte, orderNumber int, deletedAt st
 		return data
 	}
 
-	target := fmt.Sprintf("Order #%d", orderNumber)
+	targets := make(map[string]bool, len(orderNumbers))
+	for _, orderNumber := range orderNumbers {
+		targets[fmt.Sprintf("Order #%d", orderNumber)] = true
+	}
 	for i := 1; i < len(records); i++ {
-		if len(records[i]) > 0 && records[i][0] == target {
+		if targets[records[i][0]] {
 			for len(records[i]) <= deletedCol {
 				records[i] = append(records[i], "")
 			}
 			records[i][deletedCol] = deletedAt
-			break
 		}
 	}
 

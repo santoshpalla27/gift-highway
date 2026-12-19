@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/company/app/backend/internal/middleware"
 	"github.com/gin-gonic/gin"
@@ -80,6 +81,56 @@ func TestOrderBatchFailureReasons(t *testing.T) {
 		if got := orderBatchFailureReason(tc.err, tc.started); got != tc.want {
 			t.Errorf("got %q, want %q for %v (started=%t)", got, tc.want, tc.err, tc.started)
 		}
+	}
+}
+
+func TestOrderBatchStreamsBeforeTheNextOrderCompletes(t *testing.T) {
+	next := make(chan struct{})
+	router := gin.New()
+	router.POST("/", func(c *gin.Context) {
+		runOrderBatch(c, func(ctx context.Context, id string) error {
+			if id == batchFirst {
+				return nil
+			}
+			select {
+			case <-next:
+				return sql.ErrNoRows
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	request, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader(
+		`{"ids":["`+batchFirst+`","`+batchSecond+`"]}`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/x-ndjson, application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/x-ndjson" {
+		t.Fatalf("unexpected stream response: %s, %s", response.Status, response.Header.Get("Content-Type"))
+	}
+	decoder := json.NewDecoder(response.Body)
+	var event struct {
+		Result    orderBatchResult
+		Reference string
+	}
+	if err := decoder.Decode(&event); err != nil || event.Result.ID != batchFirst || event.Result.Status != "succeeded" {
+		t.Fatalf("first result did not arrive before releasing the second order: %+v, %v", event, err)
+	}
+	reference := event.Reference
+	close(next)
+	if err := decoder.Decode(&event); err != nil || event.Result.ID != batchSecond || event.Result.Status != "skipped" || event.Reference != reference {
+		t.Fatalf("unexpected second result: %+v, %v", event, err)
 	}
 }
 

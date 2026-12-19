@@ -61,6 +61,7 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     destroyedRef.current = false
     retryRef.current = 0
     setStatus('connecting')
+    let lifecycleRefresh: ReturnType<typeof setTimeout> | undefined
 
     const connect = async () => {
       if (destroyedRef.current) return
@@ -98,19 +99,23 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
             seenEvents.current.set(event.event_id, Date.now())
           }
 
-          if (
+          const lifecycleChanged = event.type === 'order.updated' && (
+            typeof event.payload?.is_archived === 'boolean' || event.payload?.deleted === true
+          )
+          if (lifecycleChanged) {
+            clearTimeout(lifecycleRefresh)
+            lifecycleRefresh = setTimeout(() => {
+              qc.invalidateQueries({ queryKey: ['orders'] })
+              qc.invalidateQueries({ queryKey: ['dashboard'] })
+              qc.invalidateQueries({ queryKey: ['trash'] })
+            }, 750)
+          } else if (
             event.type === 'order.created' ||
             event.type === 'order.updated' ||
             event.type === 'order.status_changed'
           ) {
             qc.invalidateQueries({ queryKey: ['orders'] })
             qc.invalidateQueries({ queryKey: ['dashboard'] })
-          }
-
-          if (event.type === 'order.updated' && (
-            typeof event.payload?.is_archived === 'boolean' || event.payload?.deleted === true
-          )) {
-            qc.invalidateQueries({ queryKey: ['trash'] })
           }
 
           if (event.type === 'order.event_added' && event.entity_id) {
@@ -159,6 +164,7 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     return () => {
       destroyedRef.current = true
       if (timerRef.current) clearTimeout(timerRef.current)
+      clearTimeout(lifecycleRefresh)
       wsRef.current?.close()
     }
   }, [qc, isAuthenticated])

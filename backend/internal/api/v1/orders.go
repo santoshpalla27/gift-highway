@@ -371,6 +371,7 @@ func (h *OrderHandler) ArchiveOrder(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to archive order"})
 		return
 	}
+	h.orderService.ScheduleOrderAuditSync([]string{id})
 	c.JSON(http.StatusOK, gin.H{"message": "archived"})
 }
 
@@ -395,7 +396,9 @@ func (h *OrderHandler) RestoreOrder(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	uid := userID.(string)
 
-	if err := h.restoreOrder(c.Request.Context(), id, uid); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := h.restoreOrder(c.Request.Context(), id, uid); err == nil {
+		h.orderService.ScheduleOrderAuditSync([]string{id})
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to restore order"})
 		return
 	}

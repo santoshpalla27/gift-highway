@@ -185,37 +185,20 @@ func (s *OrderService) UpdateStatus(ctx context.Context, id string, req UpdateOr
 }
 
 func (s *OrderService) ArchiveOrder(ctx context.Context, id, archivedBy string) error {
-	if err := s.orderRepo.Archive(ctx, id, archivedBy); err != nil {
-		return err
-	}
-	if s.auditSvc != nil {
-		orderID := id
-		go func() {
-			ctx2, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if o, err := s.orderRepo.GetByID(ctx2, orderID); err == nil {
-				s.auditSvc.SyncOrder(o)
-			}
-		}()
-	}
-	return nil
+	return s.orderRepo.Archive(ctx, id, archivedBy)
 }
 
 func (s *OrderService) RestoreOrder(ctx context.Context, id string) error {
-	if err := s.orderRepo.Restore(ctx, id); err != nil {
-		return err
+	return s.orderRepo.Restore(ctx, id)
+}
+
+func (s *OrderService) ScheduleOrderAuditSync(ids []string) {
+	if s.auditSvc == nil || len(ids) == 0 {
+		return
 	}
-	if s.auditSvc != nil {
-		orderID := id
-		go func() {
-			ctx2, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if o, err := s.orderRepo.GetByID(ctx2, orderID); err == nil {
-				s.auditSvc.SyncOrder(o)
-			}
-		}()
-	}
-	return nil
+	go s.auditSvc.SyncOrders(func(ctx context.Context) ([]*models.OrderWithNames, error) {
+		return s.orderRepo.GetByIDs(ctx, ids)
+	})
 }
 
 func (s *OrderService) ListTrash(ctx context.Context, limit, offset int) ([]*repositories.TrashOrder, int, error) {
@@ -223,10 +206,11 @@ func (s *OrderService) ListTrash(ctx context.Context, limit, offset int) ([]*rep
 }
 
 func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id string) error {
-	r2Keys, err := s.DeleteArchivedOrder(ctx, id)
+	orderNumber, r2Keys, err := s.DeleteArchivedOrder(ctx, id)
 	if err != nil {
 		return err
 	}
+	s.ScheduleDeletedOrderAudit([]int{orderNumber})
 	if len(r2Keys) > 0 && s.cfg != nil && s.cfg.R2AccountID != "" {
 		if err := s.deleteR2Objects(ctx, r2Keys); err != nil {
 			log.Warn().Err(err).Str("order_id", id).Msg("order attachment cleanup incomplete")
@@ -235,16 +219,15 @@ func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id string) erro
 	return nil
 }
 
-// DeleteArchivedOrder commits the deletion and returns its attachment keys.
-func (s *OrderService) DeleteArchivedOrder(ctx context.Context, id string) ([]string, error) {
-	orderNumber, keys, err := s.orderRepo.PermanentDelete(ctx, id)
-	if err != nil {
-		return nil, err
+// DeleteArchivedOrder returns the order number and storage keys for cleanup.
+func (s *OrderService) DeleteArchivedOrder(ctx context.Context, id string) (int, []string, error) {
+	return s.orderRepo.PermanentDelete(ctx, id)
+}
+
+func (s *OrderService) ScheduleDeletedOrderAudit(orderNumbers []int) {
+	if s.auditSvc != nil && len(orderNumbers) > 0 {
+		go s.auditSvc.MarkOrdersDeleted(orderNumbers)
 	}
-	if s.auditSvc != nil && orderNumber > 0 {
-		go s.auditSvc.MarkDeleted(orderNumber)
-	}
-	return keys, nil
 }
 
 // ScheduleDeletedOrderFileCleanup keeps batch responses independent of storage latency.

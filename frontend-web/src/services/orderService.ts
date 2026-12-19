@@ -11,6 +11,56 @@ interface OrderBatchResponse {
   reference?: string
 }
 
+type ReportOrderResult = (result: OrderBatchResult, reference?: string) => void
+
+async function runOrderBatch(action: string, ids: string[], report: ReportOrderResult): Promise<void> {
+  const { data, headers } = await apiClient.post<OrderBatchResponse | ReadableStream<Uint8Array>>(
+    `/orders/bulk/${action}`, { ids }, {
+      adapter: 'fetch',
+      responseType: 'stream',
+      headers: { Accept: 'application/x-ndjson, application/json' },
+    },
+  )
+  if ('results' in data) {
+    data.results.forEach(result => report(result, data.reference))
+    return
+  }
+  if (!String(headers['content-type']).includes('application/x-ndjson')) {
+    const response: OrderBatchResponse = await new Response(data).json()
+    response.results.forEach(result => report(result, response.reference))
+    return
+  }
+
+  const reader = data.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const readResult = (line: string) => {
+    if (!line.trim()) return
+    const entry: { result: OrderBatchResult; reference?: string } = JSON.parse(line)
+    report(entry.result, entry.reference)
+  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      lines.forEach(readResult)
+      if (done) {
+        readResult(buffer)
+        break
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel()
+    } catch {
+      // The response may already have closed with an error.
+    }
+    reader.releaseLock()
+  }
+}
+
 export interface Order {
   id: string
   order_number: number
@@ -152,28 +202,19 @@ export const orderService = {
     await apiClient.post(`/orders/${id}/archive`)
   },
 
-  bulkArchive: async (ids: string[]): Promise<OrderBatchResponse> => {
-    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/archive', { ids })
-    return data
-  },
+  bulkArchive: (ids: string[], report: ReportOrderResult) => runOrderBatch('archive', ids, report),
 
   restoreOrder: async (id: string): Promise<void> => {
     await apiClient.post(`/orders/${id}/restore`)
   },
 
-  bulkRestore: async (ids: string[]): Promise<OrderBatchResponse> => {
-    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/restore', { ids })
-    return data
-  },
+  bulkRestore: (ids: string[], report: ReportOrderResult) => runOrderBatch('restore', ids, report),
 
   permanentDelete: async (id: string): Promise<void> => {
     await apiClient.delete(`/orders/${id}/permanent`)
   },
 
-  bulkPermanentDelete: async (ids: string[]): Promise<OrderBatchResponse> => {
-    const { data } = await apiClient.post<OrderBatchResponse>('/orders/bulk/permanent-delete', { ids })
-    return data
-  },
+  bulkPermanentDelete: (ids: string[], report: ReportOrderResult) => runOrderBatch('permanent-delete', ids, report),
 
   listTrash: async (page = 1, limit = 50): Promise<{ orders: TrashOrder[]; total: number }> => {
     const res = await apiClient.get<{ orders: TrashOrder[]; total: number }>('/orders/trash', { params: { page, limit } })

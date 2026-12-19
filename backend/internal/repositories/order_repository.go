@@ -216,6 +216,12 @@ func (r *OrderRepository) GetByID(ctx context.Context, id string) (*models.Order
 	return o, err
 }
 
+func (r *OrderRepository) GetByIDs(ctx context.Context, ids []string) ([]*models.OrderWithNames, error) {
+	var orders []*models.OrderWithNames
+	err := r.db.SelectContext(ctx, &orders, orderSelectBase+"WHERE o.id = ANY($1::uuid[])", pq.Array(ids))
+	return orders, err
+}
+
 func (r *OrderRepository) Create(ctx context.Context, o *models.Order, assignedTo []string) (*models.OrderWithNames, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {

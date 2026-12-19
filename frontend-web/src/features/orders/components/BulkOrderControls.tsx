@@ -100,6 +100,18 @@ export function BulkOrderControls({ bulk, fromTrash }: { bulk: BulkAction; fromT
         <p id={descriptionId} style={{ margin: '10px 0 20px', color: '#475569', fontSize: 14 }}>
           {copy.description}
         </p>
+        {bulk.progress && (
+          <div role="status" aria-live="polite" style={{ marginBottom: 18, color: '#475569', fontSize: 13 }}>
+            <progress
+              aria-label="Order progress"
+              value={bulk.progress.processed}
+              max={bulk.progress.total}
+              style={{ display: 'block', width: '100%', height: 14, marginBottom: 6, accentColor: bulk.action === 'restore' ? '#047857' : '#4F46E5' }}
+            />
+            {bulk.progress.processed} of {bulk.progress.total} processed
+            {bulk.progress.refreshing && ' · Refreshing lists…'}
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 }}>
           <button type="button" autoFocus disabled={bulk.pending} onClick={bulk.closeReview} style={button}>Cancel</button>
           <button type="button" disabled={!reviewCount || bulk.pending} onClick={bulk.confirm} style={actionStyle}>
