@@ -15,7 +15,7 @@ import { useOrderSocket } from '../../hooks/useOrderSocket'
 import { useNetworkStatus } from '../../hooks/useNetworkStatus'
 import { OfflineBanner } from '../../components/OfflineBanner'
 import { CardSkeleton } from '../../components/CardSkeleton'
-import { OrderOptionField } from '../../components/OrderOptionField'
+import { OrderOptionField, type OrderOptionName } from '../../components/OrderOptionField'
 import { PRIORITY_META, PRIORITY_OPTIONS } from '../../constants/orderPriority'
 import { useNotifications } from '../../hooks/useNotifications'
 
@@ -467,6 +467,7 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
   const [contactNumber, setContactNumber] = useState('')
   const [description, setDescription] = useState('')
   const [priority, setPriority] = useState('medium')
+  const [activeOption, setActiveOption] = useState<OrderOptionName | null>(null)
   const [assignedTo, setAssignedTo] = useState<string[]>([])
   const [assignOpen, setAssignOpen] = useState(false)
   const [dueDate, setDueDate] = useState('')
@@ -499,6 +500,7 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
       setPriority('medium'); setAssignedTo([]); setDueDate(''); setDueTime(''); setCreatePortal(false); setOrderValue('')
     }
     setError('')
+    setActiveOption(null)
   }, [order, visible])
 
   const handleSubmit = async () => {
@@ -570,7 +572,7 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           />
           
           <Text style={F.label}>Order Source</Text>
-          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} style={F.input} />
+          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} activeField={activeOption} onActiveFieldChange={setActiveOption} style={F.input} />
 
           <Text style={F.label}>Customer Name *</Text>
           <TextInput
@@ -604,7 +606,7 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           <View style={{ flexDirection: 'row', gap: 12, marginTop: 16, marginBottom: 8 }}>
             <View style={{ flex: 1 }}>
               <Text style={[F.label, { marginTop: 0 }]}>Priority</Text>
-              <OrderOptionField field="priority" value={priority} onChange={setPriority} style={F.input} />
+              <OrderOptionField field="priority" value={priority} onChange={setPriority} activeField={activeOption} onActiveFieldChange={setActiveOption} style={F.input} />
             </View>
 
             {isAdmin && (

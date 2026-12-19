@@ -11,7 +11,7 @@ import { staffPortalApi, getPortalURL, type PortalStatus } from '../../../servic
 import { useNetworkStatus } from '../../../hooks/useNetworkStatus'
 import { formatDate, fmt12hrStr, localDateStr, datePickerToIST, timePickerToIST } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
-import { OrderOptionField } from '../../../components/OrderOptionField'
+import { OrderOptionField, type OrderOptionName } from '../../../components/OrderOptionField'
 import { PRIORITY_META } from '../../../constants/orderPriority'
 
 function getInitials(name: string) {
@@ -299,6 +299,7 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
   const [contactNumber, setContactNumber] = useState(order.contact_number ?? '')
   const [description, setDescription] = useState(order.description)
   const [priority, setPriority] = useState<string>(order.priority)
+  const [activeOption, setActiveOption] = useState<OrderOptionName | null>(null)
   const [dueDate, setDueDate] = useState(order.due_date ?? '')
   const [dueTime, setDueTime] = useState(order.due_time ?? '')
   const [orderValue, setOrderValue] = useState(order.order_value != null ? String(order.order_value) : '')
@@ -377,7 +378,7 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           />
 
           <Text style={E.label}>Order Source</Text>
-          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} style={E.input} />
+          <OrderOptionField field="source" value={orderSource} onChange={setOrderSource} activeField={activeOption} onActiveFieldChange={setActiveOption} style={E.input} />
 
           <Text style={E.label}>Customer Name *</Text>
           <TextInput
@@ -413,7 +414,7 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           <View style={{ flexDirection: 'row', gap: 12, marginTop: 16, marginBottom: 8 }}>
             <View style={{ flex: 1 }}>
               <Text style={[E.label, { marginTop: 0 }]}>Priority</Text>
-              <OrderOptionField field="priority" value={priority} onChange={setPriority} style={E.input} />
+              <OrderOptionField field="priority" value={priority} onChange={setPriority} activeField={activeOption} onActiveFieldChange={setActiveOption} style={E.input} />
             </View>
 
             {isAdmin && (
