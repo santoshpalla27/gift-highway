@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import { useCreateOrder, useUpdateOrder, useUsersForAssignment } from '../hooks/useOrders'
 import type { Order } from '../../../services/orderService'
 import { staffPortalApi } from '../../../services/portalService'
@@ -39,6 +39,9 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
   const [dueTime, setDueTime] = useState('')
   const [orderValue, setOrderValue] = useState('')
   const [assignOpen, setAssignOpen] = useState(false)
+  const assignId = useId()
+  const formBody = useRef<HTMLDivElement>(null)
+  const assignTrigger = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState('')
   const [createPortal, _setCreatePortal] = useState(false)
 
@@ -56,6 +59,12 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
       setOrderValue(order.order_value != null ? String(order.order_value) : '')
     }
   }, [order])
+
+  useEffect(() => {
+    if (assignOpen && formBody.current) {
+      formBody.current.scrollTop = formBody.current.scrollHeight
+    }
+  }, [assignOpen, users.length])
 
   const isPending = creating || updating
 
@@ -127,24 +136,30 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
         .order-value-input::-webkit-inner-spin-button,
         .order-value-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
         .modal-label { display: block; font-size: 13px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+        .assign-list {
+          margin-top: 6px; max-height: min(220px, 30vh); overflow-y: auto;
+          background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px;
+        }
         .assign-row {
           display: flex; align-items: center; justify-content: space-between;
-          padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #F1F5F9;
+          width: 100%; padding: 10px 14px; cursor: pointer; text-align: left;
+          background: #FFFFFF; border: 0; border-bottom: 1px solid #F1F5F9;
           transition: background 0.1s ease;
         }
         .assign-row:last-child { border-bottom: none; }
-        .assign-row:hover { background: #F8FAFC; }
+        .assign-row:hover, .assign-row[aria-pressed="true"] { background: #F8FAFC; }
+        .assign-row:focus-visible { outline: 2px solid #6366F1; outline-offset: -2px; }
       `}</style>
 
       <div style={{
         background: '#FFFFFF', borderRadius: '16px', width: '100%', maxWidth: '560px',
-        maxHeight: '90vh', overflow: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+        maxHeight: '90vh', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
         margin: '16px', animation: 'slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
         display: 'flex', flexDirection: 'column'
       }} onClick={e => e.stopPropagation()}>
 
         {/* Header */}
-        <div style={{ padding: '24px 32px 20px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <div style={{ padding: '24px 32px 20px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexShrink: 0 }}>
           <div>
             <div style={{ fontSize: '20px', fontWeight: 700, color: '#0F172A', letterSpacing: '-0.01em' }}>
               {isEdit ? 'Edit Order' : 'Create Order'}
@@ -167,7 +182,7 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
         </div>
 
         {/* Body */}
-        <div style={{ padding: '24px 32px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div ref={formBody} style={{ padding: '24px 32px', display: 'flex', flexDirection: 'column', gap: '20px', minHeight: 0, overflowY: 'auto' }}>
           {error && (
             <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '8px', padding: '12px 16px', fontSize: '13px', color: '#B91C1C', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -258,14 +273,29 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                 <input className="modal-input" type="time" value={dueTime} onChange={e => setDueTime(e.target.value)} onClick={e => (e.currentTarget as any).showPicker?.() } style={{ width: '140px', flexShrink: 0, cursor: 'pointer' }} />
               </div>
             </div>
-            {canReassign && <div style={{ gridColumn: '1 / -1', position: 'relative' }}>
-              <label className="modal-label">Assign To</label>
-              <div
+            {canReassign && <div
+              style={{ gridColumn: '1 / -1', minWidth: 0 }}
+              onKeyDown={e => {
+                if (e.key === 'Escape' && assignOpen) {
+                  e.stopPropagation()
+                  setAssignOpen(false)
+                  assignTrigger.current?.focus()
+                }
+              }}
+            >
+              <label className="modal-label" id={`${assignId}-label`} htmlFor={`${assignId}-trigger`}>Assign To</label>
+              <button
+                ref={assignTrigger}
+                id={`${assignId}-trigger`}
+                type="button"
+                aria-expanded={assignOpen}
+                aria-controls={assignOpen ? `${assignId}-list` : undefined}
+                aria-labelledby={`${assignId}-label ${assignId}-selection`}
                 className="modal-input"
-                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', userSelect: 'none' }}
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', cursor: 'pointer', userSelect: 'none' }}
                 onClick={() => setAssignOpen(o => !o)}
               >
-                <span style={{ color: assignedTo.length > 0 ? '#0F172A' : '#94A3B8', fontSize: '14px' }}>
+                <span id={`${assignId}-selection`} style={{ color: assignedTo.length > 0 ? '#0F172A' : '#94A3B8', fontSize: '14px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {assignedTo.length === 0
                     ? '— Unassigned —'
                     : users.filter(u => assignedTo.includes(u.id)).map(u => u.name.split(' ')[0]).join(', ')}
@@ -273,12 +303,13 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" strokeWidth="2" style={{ transform: assignOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease', flexShrink: 0 }}>
                   <polyline points="6 9 12 15 18 9"/>
                 </svg>
-              </div>
+              </button>
               {assignOpen && (
-                <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 100, background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', boxShadow: '0 8px 24px rgba(0,0,0,0.1)', maxHeight: '220px', overflowY: 'auto' }}>
-                  <div
+                <div id={`${assignId}-list`} className="assign-list" role="group" aria-labelledby={`${assignId}-label`}>
+                  <button
+                    type="button"
                     className="assign-row"
-                    style={{ background: assignedTo.length === 0 ? '#F8FAFC' : undefined }}
+                    aria-pressed={assignedTo.length === 0}
                     onClick={() => setAssignedTo([])}
                   >
                     <span style={{ fontSize: '14px', color: assignedTo.length === 0 ? '#0F172A' : '#64748B', fontWeight: assignedTo.length === 0 ? 600 : 400 }}>
@@ -287,18 +318,19 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                     {assignedTo.length === 0 && (
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0F172A" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                     )}
-                  </div>
+                  </button>
                   {users.map(u => {
                     const selected = assignedTo.includes(u.id)
                     return (
-                      <div
+                      <button
                         key={u.id}
+                        type="button"
                         className="assign-row"
-                        style={{ background: selected ? '#F8FAFC' : undefined }}
+                        aria-pressed={selected}
                         onClick={() => toggleUser(u.id)}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <div style={{
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <span aria-hidden="true" style={{
                             width: '28px', height: '28px', borderRadius: '50%',
                             background: selected ? '#EEF2FF' : '#F1F5F9',
                             color: selected ? '#6366F1' : '#64748B',
@@ -306,12 +338,12 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                             fontSize: '11px', fontWeight: 700, flexShrink: 0
                           }}>
                             {u.name.split(' ').map((n: string) => n[0]).join('').substring(0, 2).toUpperCase()}
-                          </div>
+                          </span>
                           <span style={{ fontSize: '14px', color: selected ? '#0F172A' : '#475569', fontWeight: selected ? 600 : 400 }}>
                             {u.name}
                           </span>
-                        </div>
-                        <div style={{
+                        </span>
+                        <span aria-hidden="true" style={{
                           width: '18px', height: '18px', borderRadius: '4px',
                           border: selected ? 'none' : '1.5px solid #CBD5E1',
                           background: selected ? '#6366F1' : 'transparent',
@@ -321,8 +353,8 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                           {selected && (
                             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
                           )}
-                        </div>
-                      </div>
+                        </span>
+                      </button>
                     )
                   })}
                 </div>
@@ -334,7 +366,7 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
         {/* PORTAL HIDDEN: "Generate customer portal link" checkbox removed — see docs/portal-hidden.md to restore */}
 
         {/* Footer */}
-        <div style={{ padding: '20px 32px', borderTop: '1px solid #F1F5F9', background: '#FAFAFA', display: 'flex', gap: '12px', justifyContent: 'flex-end', borderBottomLeftRadius: '16px', borderBottomRightRadius: '16px' }}>
+        <div style={{ padding: '20px 32px', borderTop: '1px solid #F1F5F9', background: '#FAFAFA', display: 'flex', gap: '12px', justifyContent: 'flex-end', flexShrink: 0 }}>
           <button
             onClick={onClose}
             disabled={isPending}
