@@ -15,7 +15,8 @@ import { useOrderSocket } from '../../hooks/useOrderSocket'
 import { useNetworkStatus } from '../../hooks/useNetworkStatus'
 import { OfflineBanner } from '../../components/OfflineBanner'
 import { CardSkeleton } from '../../components/CardSkeleton'
-import { OrderOptionField, type OrderOptionName } from '../../components/OrderOptionField'
+import { OrderAssigneeField } from '../../components/OrderAssigneeField'
+import { OrderOptionField, type OrderDropdownName } from '../../components/OrderOptionField'
 import { PRIORITY_META, PRIORITY_OPTIONS } from '../../constants/orderPriority'
 import { useNotifications } from '../../hooks/useNotifications'
 
@@ -467,9 +468,9 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
   const [contactNumber, setContactNumber] = useState('')
   const [description, setDescription] = useState('')
   const [priority, setPriority] = useState('medium')
-  const [activeOption, setActiveOption] = useState<OrderOptionName | null>(null)
+  const [activeOption, setActiveOption] = useState<OrderDropdownName | null>(null)
   const [assignedTo, setAssignedTo] = useState<string[]>([])
-  const [assignOpen, setAssignOpen] = useState(false)
+  const formScrollRef = useRef<ScrollView>(null)
   const [dueDate, setDueDate] = useState('')
   const [dueTime, setDueTime] = useState('')
   const [orderValue, setOrderValue] = useState('')
@@ -502,6 +503,10 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
     setError('')
     setActiveOption(null)
   }, [order, visible])
+
+  useEffect(() => {
+    if (error) formScrollRef.current?.scrollTo({ y: 0, animated: true })
+  }, [error])
 
   const handleSubmit = async () => {
     if (!isOnline) { setError("You're offline."); return }
@@ -541,7 +546,15 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           <Text style={F.title}>{isEdit ? 'Edit Order' : 'Create Order'}</Text>
           <View style={{ width: 24 }} />
         </View>
-        <ScrollView style={F.body} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 16, 40) }} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={formScrollRef}
+          style={F.body}
+          contentContainerStyle={F.bodyContent}
+          keyboardShouldPersistTaps="handled"
+          onContentSizeChange={() => {
+            if (activeOption === 'assignees') formScrollRef.current?.scrollToEnd({ animated: true })
+          }}
+        >
           {error ? <View style={F.errorBox}><Text style={F.errorText}>{error}</Text></View> : null}
           {isEdit ? (
             <>
@@ -770,34 +783,21 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
             )}
           </View>
           <Text style={F.label}>Assign To</Text>
-          <TouchableOpacity style={[F.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]} onPress={() => setAssignOpen(o => !o)}>
-            <Text style={{ fontSize: 15, color: assignedTo.length > 0 ? '#0F172A' : '#94A3B8' }} numberOfLines={1}>
-              {assignedTo.length === 0 ? '— Unassigned —' : users.filter(u => assignedTo.includes(u.id)).map(u => u.name.split(' ')[0]).join(', ')}
-            </Text>
-            <Ionicons name={assignOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#94A3B8" />
-          </TouchableOpacity>
-          {assignOpen && (
-            <View style={F.assignList}>
-              <TouchableOpacity style={[F.assignRow, assignedTo.length === 0 && F.assignRowActive]} onPress={() => setAssignedTo([])}>
-                <Text style={[F.assignText, assignedTo.length === 0 && { color: '#0F172A', fontWeight: '700' }]}>— Unassigned —</Text>
-                {assignedTo.length === 0 && <Ionicons name="checkmark-circle" size={18} color="#0F172A" />}
-              </TouchableOpacity>
-              {users.map(u => {
-                const selected = assignedTo.includes(u.id)
-                return (
-                  <TouchableOpacity key={u.id} style={[F.assignRow, selected && F.assignRowActive]} onPress={() => setAssignedTo(prev => prev.includes(u.id) ? prev.filter(id => id !== u.id) : [...prev, u.id])}>
-                    <Text style={[F.assignText, selected && { color: '#0F172A', fontWeight: '700' }]}>{u.name}</Text>
-                    {selected ? <Ionicons name="checkbox" size={20} color="#0F172A" /> : <Ionicons name="square-outline" size={20} color="#CBD5E1" />}
-                  </TouchableOpacity>
-                )
-              })}
-            </View>
-          )}
+          <OrderAssigneeField
+            users={users}
+            assignedTo={assignedTo}
+            onChange={setAssignedTo}
+            open={activeOption === 'assignees'}
+            onOpenChange={open => setActiveOption(open ? 'assignees' : null)}
+            style={F.input}
+          />
           {/* PORTAL HIDDEN: "Generate customer portal link" checkbox removed — see docs/portal-hidden.md to restore */}
+        </ScrollView>
+        <View style={[F.footer, { paddingBottom: Math.max(insets.bottom + 8, 16) }]}>
           <TouchableOpacity style={F.submitBtn} onPress={handleSubmit} disabled={loading}>
             {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={F.submitText}>{isEdit ? 'Save Changes' : 'Create Order'}</Text>}
           </TouchableOpacity>
-        </ScrollView>
+        </View>
       </View>
     </Modal>
   )
@@ -1376,16 +1376,14 @@ const F = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F9FAFB' },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, paddingVertical: 20, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#F3F4F6' },
   title: { fontSize: 20, fontWeight: '800', color: '#111827' },
-  body: { padding: 24 },
+  body: { flex: 1 },
+  bodyContent: { padding: 24 },
   errorBox: { backgroundColor: '#FEF2F2', borderRadius: 12, padding: 16, marginBottom: 20, borderWidth: 1, borderColor: '#FECACA' },
   errorText: { fontSize: 14, color: '#DC2626', fontWeight: '600' },
   label: { fontSize: 13, fontWeight: '700', color: '#4B5563', marginBottom: 8, marginTop: 16, letterSpacing: 0.5 },
   input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 16, color: '#111827', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.02, shadowRadius: 3, elevation: 1 },
-  assignList: { borderWidth: 1, borderColor: '#F3F4F6', borderRadius: 16, overflow: 'hidden', backgroundColor: '#FFFFFF', flexDirection: 'column', marginTop: 10 },
-  assignRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#F9FAFB' },
-  assignRowActive: { backgroundColor: '#F8FAFC' },
-  assignText: { fontSize: 15, color: '#374151', fontWeight: '500' },
-  submitBtn: { backgroundColor: '#6366F1', borderRadius: 16, paddingVertical: 16, alignItems: 'center', marginTop: 32, marginBottom: 40, shadowColor: '#6366F1', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8, elevation: 4 },
+  footer: { backgroundColor: '#F9FAFB', borderTopWidth: 1, borderTopColor: '#E5E7EB', paddingHorizontal: 24, paddingTop: 12 },
+  submitBtn: { backgroundColor: '#6366F1', borderRadius: 16, paddingVertical: 16, alignItems: 'center', shadowColor: '#6366F1', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8, elevation: 4 },
   submitText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   pickerOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   pickerSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 32, overflow: 'hidden' },

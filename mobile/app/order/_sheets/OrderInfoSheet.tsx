@@ -5,13 +5,14 @@ import {
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import DateTimePicker from '@react-native-community/datetimepicker'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { orderService, type Order, type UserOption } from '../../../services/orderService'
 import { staffPortalApi, getPortalURL, type PortalStatus } from '../../../services/portalService'
 import { useNetworkStatus } from '../../../hooks/useNetworkStatus'
 import { formatDate, fmt12hrStr, localDateStr, datePickerToIST, timePickerToIST } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
-import { OrderOptionField, type OrderOptionName } from '../../../components/OrderOptionField'
+import { OrderAssigneeField } from '../../../components/OrderAssigneeField'
+import { OrderOptionField, type OrderDropdownName } from '../../../components/OrderOptionField'
 import { PRIORITY_META } from '../../../constants/orderPriority'
 
 function getInitials(name: string) {
@@ -299,7 +300,8 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
   const [contactNumber, setContactNumber] = useState(order.contact_number ?? '')
   const [description, setDescription] = useState(order.description)
   const [priority, setPriority] = useState<string>(order.priority)
-  const [activeOption, setActiveOption] = useState<OrderOptionName | null>(null)
+  const [activeOption, setActiveOption] = useState<OrderDropdownName | null>(null)
+  const formScrollRef = useRef<ScrollView>(null)
   const [dueDate, setDueDate] = useState(order.due_date ?? '')
   const [dueTime, setDueTime] = useState(order.due_time ?? '')
   const [orderValue, setOrderValue] = useState(order.order_value != null ? String(order.order_value) : '')
@@ -317,6 +319,10 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
   useEffect(() => {
     orderService.listUsersForAssignment().then(setUsers).catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (error) formScrollRef.current?.scrollTo({ y: 0, animated: true })
+  }, [error])
 
   const handleSave = async () => {
     if (!isOnline) { setError("You're offline."); return }
@@ -356,7 +362,15 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           <Text style={E.headerTitle}>Edit Order</Text>
           <View style={{ width: 44 }} />
         </View>
-        <ScrollView style={{ padding: 20 }} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 16, 40) }} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={formScrollRef}
+          style={E.body}
+          contentContainerStyle={E.bodyContent}
+          keyboardShouldPersistTaps="handled"
+          onContentSizeChange={() => {
+            if (activeOption === 'assignees') formScrollRef.current?.scrollToEnd({ animated: true })
+          }}
+        >
           {error ? <View style={E.errorBox}><Text style={E.errorText}>{error}</Text></View> : null}
 
            {/* Auto-generated Order ID notice */}
@@ -549,30 +563,20 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           )}
 
           <Text style={E.label}>Assign To</Text>
-          <View style={E.assignList}>
-            <TouchableOpacity style={[E.assignRow, assignedTo.length === 0 && E.assignRowActive]} onPress={() => setAssignedTo([])}>
-              <Text style={[E.assignText, assignedTo.length === 0 && { color: '#0F172A', fontWeight: '700' }]}>— Unassigned —</Text>
-              {assignedTo.length === 0 && <Ionicons name="checkmark-circle" size={18} color="#0F172A" />}
-            </TouchableOpacity>
-            {users.map(u => {
-              const selected = assignedTo.includes(u.id)
-              return (
-                <TouchableOpacity
-                  key={u.id}
-                  style={[E.assignRow, selected && E.assignRowActive]}
-                  onPress={() => setAssignedTo(prev => prev.includes(u.id) ? prev.filter(id => id !== u.id) : [...prev, u.id])}
-                >
-                  <Text style={[E.assignText, selected && { color: '#0F172A', fontWeight: '700' }]}>{u.name}</Text>
-                  {selected ? <Ionicons name="checkbox" size={20} color="#0F172A" /> : <Ionicons name="square-outline" size={20} color="#CBD5E1" />}
-                </TouchableOpacity>
-              )
-            })}
-          </View>
-
+          <OrderAssigneeField
+            users={users}
+            assignedTo={assignedTo}
+            onChange={setAssignedTo}
+            open={activeOption === 'assignees'}
+            onOpenChange={open => setActiveOption(open ? 'assignees' : null)}
+            style={E.input}
+          />
+        </ScrollView>
+        <View style={[E.footer, { paddingBottom: Math.max(insets.bottom + 8, 16) }]}>
           <TouchableOpacity style={E.saveBtn} onPress={handleSave} disabled={loading}>
             {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={E.saveBtnText}>Save Changes</Text>}
           </TouchableOpacity>
-        </ScrollView>
+        </View>
       </View>
     </Modal>
   )
@@ -583,15 +587,14 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
 const E = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   headerTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  body: { flex: 1 },
+  bodyContent: { padding: 20 },
   errorBox: { backgroundColor: '#FEF2F2', borderRadius: 8, padding: 12, marginBottom: 20, borderWidth: 1, borderColor: '#FEE2E2' },
   errorText: { fontSize: 13, color: '#DC2626', fontWeight: '500' },
   label: { fontSize: 14, fontWeight: '700', color: '#334155', marginBottom: 8, marginTop: 16 },
   input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: '#0F172A' },
-  assignList: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, overflow: 'hidden', backgroundColor: '#FFFFFF' },
-  assignRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
-  assignRowActive: { backgroundColor: '#F8FAFC' },
-  assignText: { fontSize: 15, color: '#475569' },
-  saveBtn: { backgroundColor: '#6366F1', borderRadius: 10, paddingVertical: 16, alignItems: 'center', marginTop: 32, marginBottom: 40 },
+  footer: { backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingHorizontal: 20, paddingTop: 12 },
+  saveBtn: { backgroundColor: '#6366F1', borderRadius: 10, paddingVertical: 16, alignItems: 'center' },
   saveBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
 })
 
