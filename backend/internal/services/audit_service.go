@@ -268,28 +268,34 @@ func (s *AuditService) GetCSVBytesFiltered(ctx context.Context, basis, name, fro
 	if err != nil {
 		return nil, "", err
 	}
-	var records [][]string
-	var prefix string
-	switch basis {
-	case "activity":
-		prefix = "order_activity_"
-		records, err = s.activityRows(ctx, period)
-	case "created":
-		prefix = "orders_"
-		records, err = s.orderRows(ctx, period)
-	default:
-		return nil, "", fmt.Errorf("%w: unknown report type", ErrInvalidAuditFilter)
-	}
+	records, filename, err := s.auditReportRows(ctx, basis, period)
 	if err != nil {
 		return nil, "", err
 	}
+	data, err := encodeAuditDownload(records)
+	return data, filename, err
+}
+
+func (s *AuditService) auditReportRows(ctx context.Context, basis string, period auditRange) ([][]string, string, error) {
+	switch basis {
+	case "activity":
+		rows, err := activityRows(ctx, s.db, period)
+		return rows, "order_activity_" + period.label + ".csv", err
+	case "created":
+		rows, err := s.orderRows(ctx, period)
+		return rows, "orders_" + period.label + ".csv", err
+	default:
+		return nil, "", fmt.Errorf("%w: unknown report type", ErrInvalidAuditFilter)
+	}
+}
+
+func encodeAuditDownload(records [][]string) ([]byte, error) {
 	for _, row := range records[1:] {
 		for i, value := range row {
 			row[i] = spreadsheetText(value)
 		}
 	}
-	data, err := encodeAuditCSV(records)
-	return data, prefix + period.label + ".csv", err
+	return encodeAuditCSV(records)
 }
 
 func (s *AuditService) orderRows(ctx context.Context, period auditRange) ([][]string, error) {

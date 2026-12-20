@@ -230,7 +230,7 @@ export function AuditPage() {
               {basis === 'activity'
                 ? 'Includes edits, status changes and Trash actions recorded since activity tracking began.'
                 : 'Includes order details from the saved CSV. Date ranges use the order creation date.'}
-              {' '}Emails contain a summary and a link to Audit.
+              {' '}Emails include a summary and attach the CSV for the selected report and date range.
             </p>
             {!exportAvailable && (
               <div style={{ fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '10px 14px', marginBottom: 14 }}>

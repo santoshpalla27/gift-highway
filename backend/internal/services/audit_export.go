@@ -23,6 +23,8 @@ type auditEvent struct {
 	Snapshot    []byte    `db:"snapshot"`
 }
 
+const activityActionColumn = 4
+
 func (s *AuditService) StartCron() {
 	if s.enabled() {
 		go runAuditWorker("export", 10*time.Second, s.exportPendingEvents)
@@ -123,14 +125,14 @@ func (s *AuditService) applyAuditEvents(records [][]string, events []auditEvent)
 	return records, nil
 }
 
-func (s *AuditService) activityRows(ctx context.Context, period auditRange) ([][]string, error) {
+func activityRows(ctx context.Context, db sqlx.QueryerContext, period auditRange) ([][]string, error) {
 	query := `SELECT id, order_id, order_number, actor_id, action, occurred_at FROM order_audit_events`
 	var args []any
 	if !period.from.IsZero() {
 		query += " WHERE occurred_at >= $1 AND occurred_at < $2"
 		args = append(args, period.from, period.to)
 	}
-	rows, err := s.db.QueryContext(ctx, query+" ORDER BY occurred_at, id", args...)
+	rows, err := db.QueryContext(ctx, query+" ORDER BY occurred_at, id", args...)
 	if err != nil {
 		log.Warn().Err(err).Msg("audit: activity export unavailable")
 		return nil, errors.New("order activity could not be loaded")
@@ -156,40 +158,18 @@ func (s *AuditService) activityRows(ctx context.Context, period auditRange) ([][
 	return records, nil
 }
 
-func activitySummary(ctx context.Context, db sqlx.QueryerContext, period auditRange) (string, error) {
-	query := "SELECT action, count(*) FROM order_audit_events"
-	var args []any
-	if !period.from.IsZero() {
-		query += " WHERE occurred_at >= $1 AND occurred_at < $2"
-		args = append(args, period.from, period.to)
-	}
-	rows, err := db.QueryContext(ctx, query+" GROUP BY action", args...)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-
+func activitySummary(records [][]string) string {
 	counts := make(map[string]int)
-	var total int
-	for rows.Next() {
-		var action string
-		var count int
-		if err := rows.Scan(&action, &count); err != nil {
-			return "", err
-		}
-		counts[action] = count
-		total += count
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
+	for _, row := range records[1:] {
+		counts[row[activityActionColumn]]++
 	}
 	var summary strings.Builder
-	fmt.Fprintf(&summary, "Total order actions: %d\n", total)
+	fmt.Fprintf(&summary, "Total order actions: %d\n", len(records)-1)
 	for _, category := range []struct{ key, label string }{
 		{"created", "Created"}, {"updated", "Edited"}, {"status_changed", "Status changes"},
 		{"archived", "Moved to Trash"}, {"restored", "Restored"}, {"deleted", "Permanently deleted"},
 	} {
 		fmt.Fprintf(&summary, "%s: %d\n", category.label, counts[category.key])
 	}
-	return summary.String(), nil
+	return summary.String()
 }

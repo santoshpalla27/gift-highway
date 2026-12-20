@@ -4,12 +4,17 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -63,12 +68,12 @@ func (s *AuditService) emailFooter() string {
 			continue
 		}
 		base.Path, base.RawPath, base.RawQuery, base.Fragment = "/admin/audit", "", "", ""
-		return "\nSign in as an admin to download the CSV: " + base.String() + "\n"
+		return "\nSign in as an admin to view audit reports: " + base.String() + "\n"
 	}
-	return "\nSign in as an admin and open Audit to download the CSV.\n"
+	return "\nSign in as an admin and open Audit to view reports.\n"
 }
 
-func (s *AuditService) sendEmail(ctx context.Context, subject, body string) error {
+func (s *AuditService) sendEmail(ctx context.Context, subject, body, filename string, csvData []byte) error {
 	const host = "smtp.gmail.com"
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -114,15 +119,59 @@ func (s *AuditService) sendEmail(ctx context.Context, subject, body string) erro
 	if err != nil {
 		return err
 	}
-	message := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s",
-		sender.Address, strings.Join(recipients, ", "), mime.QEncoding.Encode("utf-8", subject),
-		time.Now().Format(time.RFC1123Z), body)
-	if _, err := fmt.Fprint(writer, message); err != nil {
+	if err := writeAuditEmail(writer, sender.Address, recipients, subject, body, filename, csvData); err != nil {
 		return err
 	}
 	// DATA successful means the mail server accepted the message. A QUIT
 	// failure after this point must not trigger a duplicate send.
 	return writer.Close()
+}
+
+func writeAuditEmail(w io.Writer, sender string, recipients []string, subject, body, filename string, csvData []byte) error {
+	message := multipart.NewWriter(w)
+	contentType := mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": message.Boundary()})
+	if _, err := fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: %s\r\n\r\n",
+		sender, strings.Join(recipients, ", "), mime.QEncoding.Encode("utf-8", subject),
+		time.Now().Format(time.RFC1123Z), contentType); err != nil {
+		return err
+	}
+	bodyPart, err := message.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {"text/plain; charset=utf-8"},
+		"Content-Transfer-Encoding": {"quoted-printable"},
+	})
+	if err != nil {
+		return err
+	}
+	text := quotedprintable.NewWriter(bodyPart)
+	if _, err := io.WriteString(text, body); err != nil {
+		return err
+	}
+	if err := text.Close(); err != nil {
+		return err
+	}
+
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	attachment, err := message.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {"text/csv; charset=utf-8"},
+		"Content-Disposition":       {disposition},
+		"Content-Transfer-Encoding": {"base64"},
+	})
+	if err != nil {
+		return err
+	}
+	// A 57-byte input chunk produces one 76-character MIME base64 line.
+	var line [78]byte
+	for len(csvData) > 0 {
+		chunk := min(len(csvData), 57)
+		width := base64.StdEncoding.EncodedLen(chunk)
+		base64.StdEncoding.Encode(line[:width], csvData[:chunk])
+		line[width], line[width+1] = '\r', '\n'
+		if _, err := attachment.Write(line[:width+2]); err != nil {
+			return err
+		}
+		csvData = csvData[chunk:]
+	}
+	return message.Close()
 }
 
 func (s *AuditService) SendEmailReport(ctx context.Context, basis, name, fromDate, toDate string) (string, error) {
@@ -133,31 +182,25 @@ func (s *AuditService) SendEmailReport(ctx context.Context, basis, name, fromDat
 	if !s.emailEnabled() {
 		return "", errors.New("audit email is not configured")
 	}
+	records, filename, err := s.auditReportRows(ctx, basis, period)
+	if err != nil {
+		return "", err
+	}
 	label := "All dates"
 	if !period.from.IsZero() {
 		label = period.from.Format(auditDateLayout) + " – " + period.to.AddDate(0, 0, -1).Format(auditDateLayout) + " (IST)"
 	}
-	var title, summary string
-	switch basis {
-	case "activity":
+	title := "Orders by Creation Date"
+	summary := fmt.Sprintf("Orders in the exported snapshot: %d\n", len(records)-1)
+	if basis == "activity" {
 		title = "Order Activity"
-		stats, err := activitySummary(ctx, s.db, period)
-		if err != nil {
-			log.Warn().Err(err).Msg("audit: manual activity summary unavailable")
-			return "", errors.New("order activity could not be loaded")
-		}
-		summary = stats + "\nActivity is recorded from the introduction of the order activity log.\n"
-	case "created":
-		title = "Orders by Creation Date"
-		records, err := s.orderRows(ctx, period)
-		if err != nil {
-			return "", err
-		}
-		summary = fmt.Sprintf("Orders in the exported snapshot: %d\n", len(records)-1)
-	default:
-		return "", fmt.Errorf("%w: unknown report type", ErrInvalidAuditFilter)
+		summary = activitySummary(records) + "\nActivity is recorded from the introduction of the order activity log.\n"
 	}
-	if err := s.sendEmail(ctx, "Gift Highway — "+title, title+"\n"+label+"\n\n"+summary+s.emailFooter()); err != nil {
+	csvData, err := encodeAuditDownload(records)
+	if err != nil {
+		return "", err
+	}
+	if err := s.sendEmail(ctx, "Gift Highway — "+title, title+"\n"+label+"\n\n"+summary+s.emailFooter(), filename, csvData); err != nil {
 		log.Warn().Err(err).Msg("audit: manual email failed")
 		return "", errors.New("the audit email could not be sent")
 	}
@@ -192,22 +235,28 @@ func (s *AuditService) sendScheduledReport(kind string) error {
 	}
 	to := from.AddDate(0, 0, 1)
 	title := "Daily Order Activity " + from.Format(auditDateLayout)
+	filename := "order_activity_" + from.Format(auditDateLayout) + ".csv"
 	if kind == "monthly" {
 		to = from.AddDate(0, 1, 0)
 		title = "Monthly Order Activity " + from.Format("January 2006")
+		filename = "order_activity_" + from.Format("2006-01") + ".csv"
 	}
 	if time.Now().Before(to.Add(reportDelay)) {
 		return nil
 	}
-	summary, err := activitySummary(ctx, tx, auditRange{from: from, to: to})
+	records, err := activityRows(ctx, tx, auditRange{from: from, to: to})
 	if err != nil {
 		return err
 	}
-	body := title + " (IST)\n\n" + summary
+	body := title + " (IST)\n\n" + activitySummary(records)
 	if schedule.Started.After(from) {
 		body += "\nTracking began on " + schedule.Started.In(ist).Format(auditTimestampLayout) + " IST. This report covers a partial period.\n"
 	}
-	if err := s.sendEmail(ctx, "Gift Highway — "+title, body+s.emailFooter()); err != nil {
+	csvData, err := encodeAuditDownload(records)
+	if err != nil {
+		return err
+	}
+	if err := s.sendEmail(ctx, "Gift Highway — "+title, body+s.emailFooter(), filename, csvData); err != nil {
 		return err
 	}
 	// Advance one period per successful delivery to catch up after downtime.

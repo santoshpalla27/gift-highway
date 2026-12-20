@@ -22,8 +22,11 @@ cannot be reconstructed from those snapshots.
 Scheduled emails summarize activity after the period ends at 12:05 AM IST.
 The daily report covers the previous day and the monthly report covers the
 previous month. Failed sends leave the period pending for retry. A send accepted
-by SMTP just before a database failure can be retried. Emails contain counts
-and direct recipients to the admin Audit screen for CSV downloads.
+by SMTP just before a database failure can be retried. Each scheduled email
+includes counts and the activity CSV for that period. Manual emails include
+the same CSV available from the download button for the chosen report type and
+date range. Orders-by-creation-date attachments include customer names and
+contact numbers.
 
 ## Earlier investigation of missing CSV rows
 

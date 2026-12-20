@@ -124,3 +124,14 @@ admin:$2y$05$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 add $ after : to the env
 
 admin:$$2y$$05xxxxxxxxxxxxxx
+
+
+-------------
+
+1. Sign in to the Gmail account you want Gift Highway to send from. In Google Account → Security, turn on 2-Step Verification if it’s off. Google setup guide
+2. Open App Passwords, enter Gift Highway Audit as the app name, and click Create. Copy the 16-character password and remove the spaces Google displays between groups. Google App Passwords
+3. Add these three lines to the backend environment file, usually .env.prod for production or .env.staging for staging.
+   SMTP_USER=your-sender@gmail.com
+   SMTP_PASS=paste_the_generated_app_password_here
+   AUDIT_EMAIL_TO=your-recipient@example.com
+You can use the same Gmail address for SMTP_USER and AUDIT_EMAIL_TO for your first test. Keep the app password in the server’s environment file and out of chat and Git.
