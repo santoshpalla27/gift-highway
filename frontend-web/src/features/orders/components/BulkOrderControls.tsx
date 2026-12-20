@@ -14,14 +14,17 @@ const actionCopy = {
   archive: {
     verb: 'Move', suffix: ' to Trash?', action: 'Move to Trash', confirm: 'Move to Trash',
     description: 'The selected orders will disappear from active lists. An admin can restore them from Trash.',
+    progress: 'Moving orders to Trash',
   },
   restore: {
     verb: 'Restore', suffix: '?', action: 'Restore selected', confirm: 'Restore orders',
     description: 'The selected orders will return to active lists with their existing status and assignments.',
+    progress: 'Restoring orders',
   },
   delete: {
     verb: 'Permanently delete', suffix: '?', action: 'Delete selected', confirm: 'Permanently delete',
     description: 'This permanently removes the selected orders and their attachments. This action cannot be undone.',
+    progress: 'Permanently deleting orders',
   },
 }
 
@@ -30,6 +33,7 @@ export function BulkOrderControls({ bulk, fromTrash }: { bulk: BulkAction; fromT
   const titleId = useId()
   const descriptionId = useId()
   const reviewCount = bulk.review?.length ?? 0
+  const percent = bulk.progress ? Math.floor(bulk.progress.processed * 100 / bulk.progress.total) : 0
   const copy = actionCopy[bulk.action ?? (fromTrash ? 'delete' : 'archive')]
   const actionStyle = bulk.action === 'restore' ? restore : danger
   const references = [...new Set(bulk.issues.flatMap(issue => issue.reference ? [issue.reference] : []))]
@@ -85,7 +89,74 @@ export function BulkOrderControls({ bulk, fromTrash }: { bulk: BulkAction; fromT
           </div>
         </details>
       )}
-      <style>{`.bulk-order-dialog::backdrop { background: rgba(15, 23, 42, 0.45); } .bulk-order-dialog button:disabled { opacity: 0.5; }`}</style>
+      <style>{`
+        .bulk-order-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+        .bulk-order-dialog button:disabled { opacity: 0.5; }
+        .bulk-order-progress {
+          --progress-start: #4338CA;
+          --progress-end: #6366F1;
+          --progress-track: #E0E7FF;
+          --progress-text: #3730A3;
+          --progress-surface: #F5F5FF;
+          margin-bottom: 18px;
+          padding: 12px 14px;
+          border: 1px solid var(--progress-track);
+          border-radius: 12px;
+          background: var(--progress-surface);
+          font-size: 13px;
+        }
+        .bulk-order-progress[data-action="restore"] {
+          --progress-start: #047857;
+          --progress-end: #059669;
+          --progress-track: #D1FAE5;
+          --progress-text: #065F46;
+          --progress-surface: #F0FDF7;
+        }
+        .bulk-order-progress[data-action="delete"] {
+          --progress-start: #B91C1C;
+          --progress-end: #EF4444;
+          --progress-track: #FEE2E2;
+          --progress-text: #991B1B;
+          --progress-surface: #FFF5F5;
+        }
+        .bulk-order-progress-heading, .bulk-order-progress-meta {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 4px 12px;
+          font-variant-numeric: tabular-nums;
+        }
+        .bulk-order-progress-heading { font-weight: 600; color: #0F172A; }
+        .bulk-order-progress-meta { color: #475569; font-size: 12px; }
+        .bulk-order-progress-percent {
+          border-radius: 6px;
+          padding: 2px 7px;
+          background: var(--progress-track);
+          color: var(--progress-text);
+          font-weight: 700;
+        }
+        .bulk-order-progress-bar {
+          appearance: none;
+          display: block;
+          width: 100%;
+          height: 9px;
+          margin: 9px 0 8px;
+          overflow: hidden;
+          border: 0;
+          border-radius: 999px;
+          background: var(--progress-track);
+        }
+        .bulk-order-progress-bar::-webkit-progress-bar { background: var(--progress-track); border-radius: 999px; }
+        .bulk-order-progress-bar::-webkit-progress-value {
+          border-radius: 999px;
+          background: linear-gradient(90deg, var(--progress-start), var(--progress-end));
+        }
+        .bulk-order-progress-bar::-moz-progress-bar {
+          border-radius: 999px;
+          background: linear-gradient(90deg, var(--progress-start), var(--progress-end));
+        }
+      `}</style>
       <dialog
         ref={dialog}
         className="bulk-order-dialog"
@@ -101,15 +172,22 @@ export function BulkOrderControls({ bulk, fromTrash }: { bulk: BulkAction; fromT
           {copy.description}
         </p>
         {bulk.progress && (
-          <div role="status" aria-live="polite" style={{ marginBottom: 18, color: '#475569', fontSize: 13 }}>
+          <div className="bulk-order-progress" data-action={bulk.action}>
+            <div className="bulk-order-progress-heading">
+              <span>{copy.progress}</span>
+              <span className="bulk-order-progress-percent" aria-hidden="true">{percent}%</span>
+            </div>
             <progress
+              className="bulk-order-progress-bar"
               aria-label="Order progress"
+              aria-valuetext={`${bulk.progress.processed} of ${bulk.progress.total} processed`}
               value={bulk.progress.processed}
               max={bulk.progress.total}
-              style={{ display: 'block', width: '100%', height: 14, marginBottom: 6, accentColor: bulk.action === 'restore' ? '#047857' : '#4F46E5' }}
             />
-            {bulk.progress.processed} of {bulk.progress.total} processed
-            {bulk.progress.refreshing && ' · Refreshing lists…'}
+            <div className="bulk-order-progress-meta" role="status">
+              <span>{bulk.progress.processed} of {bulk.progress.total} processed</span>
+              {bulk.progress.refreshing && <span>Refreshing lists…</span>}
+            </div>
           </div>
         )}
         <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 }}>
