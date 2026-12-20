@@ -5,7 +5,7 @@ write an event to PostgreSQL in the same transaction as the order change. The
 event retains the actor ID, order ID, timestamp, and order snapshot after
 permanent deletion. This applies to single and bulk actions.
 
-The **Orders by creation date** export reads the latest R2 snapshot. The audit
+Manual exports filter orders by creation date and read the latest R2 snapshot. The audit
 worker retries pending events and applies them to that snapshot in batches. It
 validates the existing CSV, uses conditional writes, and saves one pre-write
 backup per IST day under `audit/backups/`. A failed read leaves events pending
@@ -13,10 +13,9 @@ and preserves the master CSV. If a previously exported master disappears,
 restore a known-good backup and requeue the events needed to bring it up to date.
 The Audit screen shows the number of changes waiting for the CSV export.
 
-The **Order activity by action date** export combines the event log for live
-orders with the R2 activity CSV for permanently deleted orders.
-Choose it to find actions in a date range, even when the order was created
-earlier. Activity starts when migration 000023 is applied. The existing CSV
+Activity reports combine the event log for live orders with the R2 activity
+CSV for permanently deleted orders. These reports use the date the action
+occurred. Activity starts when migration 000023 is applied. The existing CSV
 continues to hold older snapshots. Historical events that were never recorded
 cannot be reconstructed from those snapshots.
 
@@ -38,9 +37,8 @@ The daily report covers the previous day and the monthly report covers the
 previous month. Failed sends leave the period pending for retry. A send accepted
 by SMTP just before a database failure can be retried. Each scheduled email
 includes counts and the activity CSV for that period. Manual emails include
-the same CSV available from the download button for the chosen report type and
-date range. Orders-by-creation-date attachments include customer names and
-contact numbers.
+the same CSV available from the download button for the chosen creation date
+range. These attachments include customer names and contact numbers.
 
 ## Earlier investigation of missing CSV rows
 

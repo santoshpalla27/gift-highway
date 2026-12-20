@@ -101,7 +101,6 @@ export default function AuditScreen() {
   const [status, setStatus] = useState<AuditStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  const [basis, setBasis] = useState<'created' | 'activity'>('created')
   const [downloading, setDownloading] = useState<DownloadRange | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
@@ -110,7 +109,7 @@ export default function AuditScreen() {
   const [fromDate, setFromDate] = useState(toYMD(new Date()))
   const [toDate, setToDate] = useState(toYMD(new Date()))
 
-  const exportAvailable = basis === 'activity' || !!status?.csv_exists
+  const exportAvailable = !!status?.csv_exists
   const dateRangeValid = fromDate <= toDate
   const customDisabled = !exportAvailable || !dateRangeValid || downloading !== null
 
@@ -153,14 +152,14 @@ export default function AuditScreen() {
     if (!exportAvailable || (range === 'custom' && !dateRangeValid)) return
     setDownloading(range)
     try {
-      const params = { basis, range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
+      const params = { range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
       const { data, headers } = await apiClient.get<string>('/admin/audit/download', {
         params,
         responseType: 'text',
       })
       const disposition = headers['content-disposition'] ?? ''
       const match = disposition.match(/filename="?([a-zA-Z0-9_-]+\.csv)"?/)
-      const filename = match?.[1] ?? `${basis === 'activity' ? 'order_activity' : 'orders'}_${range}_${toYMD(new Date())}.csv`
+      const filename = match?.[1] ?? `orders_${range}_${toYMD(new Date())}.csv`
       if (Platform.OS === 'web') {
         const objectUrl = URL.createObjectURL(new Blob([data], { type: 'text/csv;charset=utf-8' }))
         const link = document.createElement('a')
@@ -280,27 +279,9 @@ export default function AuditScreen() {
 
           {/* Export */}
           <SectionCard title="MANUAL EXPORT">
-            <View accessibilityRole="radiogroup" accessibilityLabel="Report type" style={{ marginBottom: 12 }}>
-              {(['created', 'activity'] as const).map(option => (
-                <TouchableOpacity
-                  key={option}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: basis === option, disabled: downloading !== null }}
-                  disabled={downloading !== null}
-                  onPress={() => setBasis(option)}
-                  style={[S.dlBtn, basis === option && S.dlBtnPrimary, { marginBottom: 6 }]}
-                >
-                  <Text style={[S.dlBtnText, basis === option && S.dlBtnTextPrimary]}>
-                    {option === 'created' ? 'Orders by creation date' : 'Activity by action date'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            {basis === 'activity' && (
-              <Text style={{ color: '#6B7280', marginBottom: 12 }}>
-                Includes order actions recorded since activity tracking began.
-              </Text>
-            )}
+            <Text style={{ color: '#6B7280', marginBottom: 12 }}>
+              Date ranges use the order creation date.
+            </Text>
             {!exportAvailable && (
               <View style={[S.alertBox, S.alertWarn]}>
                 <Ionicons name="information-circle-outline" size={16} color="#92400E" />
@@ -311,7 +292,7 @@ export default function AuditScreen() {
             )}
 
             {([
-              { range: 'all' as const, label: basis === 'activity' ? 'All Activity' : 'All Orders', icon: 'download-outline' as const, primary: true },
+              { range: 'all' as const, label: 'All Orders', icon: 'download-outline' as const, primary: true },
               { range: 'month' as const, label: 'This Month', icon: 'calendar-outline' as const, primary: false },
               { range: 'today' as const, label: 'Today', icon: 'today-outline' as const, primary: false },
             ]).map(({ range, label, icon, primary }) => {

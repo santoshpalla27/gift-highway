@@ -53,7 +53,6 @@ export function AuditPage() {
   const [status, setStatus] = useState<AuditStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  const [basis, setBasis] = useState<'created' | 'activity'>('created')
   const [downloading, setDownloading] = useState<string | null>(null)
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
@@ -62,7 +61,7 @@ export function AuditPage() {
   const [sending, setSending] = useState<string | null>(null)
   const [sendResult, setSendResult] = useState<{ ok: boolean; message: string } | null>(null)
 
-  const exportAvailable = basis === 'activity' || !!status?.csv_exists
+  const exportAvailable = !!status?.csv_exists
   const dateRangeValid = !!fromDate && !!toDate && fromDate <= toDate
 
   const fetchStatus = () => {
@@ -93,8 +92,8 @@ export function AuditPage() {
     setSendResult(null)
     try {
       const body = range === 'custom'
-        ? { basis, range: 'custom', from_date: fromDate, to_date: toDate }
-        : { basis, range }
+        ? { range: 'custom', from_date: fromDate, to_date: toDate }
+        : { range }
       const res = await apiClient.post<{ ok: boolean; message: string }>('/admin/audit/send-email', body)
       setSendResult({ ok: true, message: res.data.message })
     } catch (err) {
@@ -109,7 +108,7 @@ export function AuditPage() {
     if (range === 'custom' && !dateRangeValid) return
     setDownloading(range)
     try {
-      const params = { basis, range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
+      const params = { range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
       const res = await apiClient.get('/admin/audit/download', { params, responseType: 'blob' })
       const disposition = res.headers['content-disposition'] ?? ''
       const match = disposition.match(/filename="?([^"]+)"?/)
@@ -211,26 +210,8 @@ export function AuditPage() {
           {/* Download */}
           <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '20px 24px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>Manual Export</div>
-            <label style={{ display: 'block', fontSize: 13, color: '#374151', marginBottom: 12 }}>
-              Report type{' '}
-              <select
-                value={basis}
-                onChange={event => {
-                  setBasis(event.target.value === 'activity' ? 'activity' : 'created')
-                  setSendResult(null)
-                }}
-                disabled={downloading !== null || sending !== null}
-                style={{ padding: '7px 10px', marginLeft: 6, border: '1px solid #E5E7EB', borderRadius: 7 }}
-              >
-                <option value="created">Orders by creation date</option>
-                <option value="activity">Order activity by action date</option>
-              </select>
-            </label>
             <p style={{ fontSize: 13, color: '#6B7280', marginBottom: 16 }}>
-              {basis === 'activity'
-                ? 'Includes edits, status changes and Trash actions recorded since activity tracking began.'
-                : 'Includes order details from the saved CSV. Date ranges use the order creation date.'}
-              {' '}Emails include a summary and attach the CSV for the selected report and date range.
+              Date ranges use the order creation date. Emails include a summary and the CSV attachment.
             </p>
             {!exportAvailable && (
               <div style={{ fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '10px 14px', marginBottom: 14 }}>
@@ -239,7 +220,7 @@ export function AuditPage() {
             )}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
               {([
-                { range: 'all'   as const, label: basis === 'activity' ? 'All Activity' : 'All Orders', desc: 'All dates', primary: true },
+                { range: 'all'   as const, label: 'All Orders', desc: 'All dates', primary: true },
                 { range: 'month' as const, label: 'This Month', desc: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long', year: 'numeric' }), primary: false },
                 { range: 'today' as const, label: 'Today',      desc: new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }), primary: false },
               ]).map(({ range, label, desc, primary }) => {
