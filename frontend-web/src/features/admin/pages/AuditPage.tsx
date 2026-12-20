@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiClient } from '../../../services/apiClient'
@@ -9,6 +10,8 @@ interface AuditStatus {
   csv_size_bytes: number
   csv_row_count: number
   csv_last_modified: string | null
+  storage_error?: string
+  pending_exports: number | null
   email_to: string
   next_daily_report: string
   next_monthly_report: string
@@ -50,6 +53,7 @@ export function AuditPage() {
   const [status, setStatus] = useState<AuditStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const [basis, setBasis] = useState<'created' | 'activity'>('created')
   const [downloading, setDownloading] = useState<string | null>(null)
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
@@ -57,6 +61,9 @@ export function AuditPage() {
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [sending, setSending] = useState<string | null>(null)
   const [sendResult, setSendResult] = useState<{ ok: boolean; message: string } | null>(null)
+
+  const exportAvailable = basis === 'activity' || !!status?.csv_exists
+  const dateRangeValid = !!fromDate && !!toDate && fromDate <= toDate
 
   const fetchStatus = () => {
     setLoading(true); setError(false)
@@ -81,30 +88,29 @@ export function AuditPage() {
   }
 
   const handleSendEmail = async (range: 'all' | 'today' | 'month' | 'custom') => {
-    if (range === 'custom' && (!fromDate || !toDate)) return
+    if (range === 'custom' && !dateRangeValid) return
     setSending(range)
     setSendResult(null)
     try {
       const body = range === 'custom'
-        ? { range: 'custom', from_date: fromDate, to_date: toDate }
-        : { range }
+        ? { basis, range: 'custom', from_date: fromDate, to_date: toDate }
+        : { basis, range }
       const res = await apiClient.post<{ ok: boolean; message: string }>('/admin/audit/send-email', body)
       setSendResult({ ok: true, message: res.data.message })
-    } catch {
-      setSendResult({ ok: false, message: 'Failed to send email — check server logs.' })
+    } catch (err) {
+      const message = isAxiosError(err) ? err.response?.data?.error : undefined
+      setSendResult({ ok: false, message: message ?? 'Failed to send the audit email.' })
     } finally {
       setSending(null)
     }
   }
 
   const handleDownload = async (range: 'all' | 'today' | 'month' | 'custom') => {
-    if (range === 'custom' && (!fromDate || !toDate)) return
+    if (range === 'custom' && !dateRangeValid) return
     setDownloading(range)
     try {
-      const params = range === 'custom'
-        ? `range=custom&from=${fromDate}&to=${toDate}`
-        : `range=${range}`
-      const res = await apiClient.get(`/admin/audit/download?${params}`, { responseType: 'blob' })
+      const params = { basis, range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
+      const res = await apiClient.get('/admin/audit/download', { params, responseType: 'blob' })
       const disposition = res.headers['content-disposition'] ?? ''
       const match = disposition.match(/filename="?([^"]+)"?/)
       const filename = match ? match[1] : `orders_${range}_${new Date().toISOString().slice(0, 10)}.csv`
@@ -114,8 +120,10 @@ export function AuditPage() {
       a.download = filename
       a.click()
       URL.revokeObjectURL(url)
-    } catch {
-      alert('Download failed. The CSV may not exist yet — create some orders first.')
+    } catch (err) {
+      const data = isAxiosError(err) ? err.response?.data : undefined
+      const payload = data instanceof Blob ? await data.text().then(JSON.parse).catch(() => null) : data
+      alert(payload?.error ?? 'Failed to download the audit CSV.')
     } finally {
       setDownloading(null)
     }
@@ -161,9 +169,9 @@ export function AuditPage() {
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 16 }}>System Status</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {[
-                { label: 'R2 Storage', ok: status.storage_configured, okText: 'Connected', failText: 'Not configured — set AUDIT_R2_BUCKET' },
+                { label: 'R2 Storage', ok: status.storage_configured, okText: 'Configured', failText: 'Not configured — set AUDIT_R2_BUCKET' },
                 { label: 'Email Reports', ok: status.email_configured, okText: `Enabled → ${status.email_to}`, failText: 'Not configured — set SMTP_USER / SMTP_PASS / AUDIT_EMAIL_TO' },
-                { label: 'CSV File', ok: status.csv_exists, okText: 'Found on R2', failText: 'Not created yet — create your first order to generate it' },
+                { label: 'CSV File', ok: status.csv_exists, okText: 'Found on R2', failText: status.storage_error ?? 'Not created yet' },
               ].map(row => (
                 <div key={row.label} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <StatusDot ok={row.ok} />
@@ -173,6 +181,12 @@ export function AuditPage() {
               ))}
             </div>
           </div>
+
+          {status.pending_exports != null && status.pending_exports > 0 && (
+            <p role="status" style={{ color: '#92400E', fontSize: 13 }}>
+              {status.pending_exports.toLocaleString()} order changes are waiting to be written to the CSV.
+            </p>
+          )}
 
           {/* CSV Details card */}
           {status.csv_exists && (
@@ -187,9 +201,9 @@ export function AuditPage() {
           {/* Schedule card */}
           <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '20px 24px', marginBottom: 24, boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 4 }}>Report Schedule</div>
-            <InfoRow label="Next daily report" value={formatDateTime(status.next_daily_report)} />
+            <InfoRow label="Daily report schedule" value={formatDateTime(status.next_daily_report)} />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0' }}>
-              <span style={{ fontSize: 13, color: '#6B7280', fontWeight: 500 }}>Next monthly report</span>
+              <span style={{ fontSize: 13, color: '#6B7280', fontWeight: 500 }}>Monthly report schedule</span>
               <span style={{ fontSize: 13, color: '#111827', fontWeight: 600 }}>{formatDateTime(status.next_monthly_report)}</span>
             </div>
           </div>
@@ -197,125 +211,137 @@ export function AuditPage() {
           {/* Download */}
           <div style={{ background: '#fff', border: '1px solid #E5E7EB', borderRadius: 12, padding: '20px 24px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>Manual Export</div>
-            <div style={{ fontSize: 13, color: '#6B7280', marginBottom: 18, lineHeight: 1.6 }}>
-              Download the audit CSV filtered by time range. Each file contains order ID, order source, customer name, contact, status, assigned staff, and timestamps.
+            <label style={{ display: 'block', fontSize: 13, color: '#374151', marginBottom: 12 }}>
+              Report type{' '}
+              <select
+                value={basis}
+                onChange={event => {
+                  setBasis(event.target.value === 'activity' ? 'activity' : 'created')
+                  setSendResult(null)
+                }}
+                disabled={downloading !== null || sending !== null}
+                style={{ padding: '7px 10px', marginLeft: 6, border: '1px solid #E5E7EB', borderRadius: 7 }}
+              >
+                <option value="created">Orders by creation date</option>
+                <option value="activity">Order activity by action date</option>
+              </select>
+            </label>
+            <p style={{ fontSize: 13, color: '#6B7280', marginBottom: 16 }}>
+              {basis === 'activity'
+                ? 'Includes edits, status changes and Trash actions recorded since activity tracking began.'
+                : 'Includes order details from the saved CSV. Date ranges use the order creation date.'}
+              {' '}Emails contain a summary and a link to Audit.
+            </p>
+            {!exportAvailable && (
+              <div style={{ fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '10px 14px', marginBottom: 14 }}>
+                {status.storage_error ?? (status.storage_configured ? 'The orders CSV is not available yet.' : 'Configure R2 storage to enable the orders CSV.')}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              {([
+                { range: 'all'   as const, label: basis === 'activity' ? 'All Activity' : 'All Orders', desc: 'All dates', primary: true },
+                { range: 'month' as const, label: 'This Month', desc: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long', year: 'numeric' }), primary: false },
+                { range: 'today' as const, label: 'Today',      desc: new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }), primary: false },
+              ]).map(({ range, label, desc, primary }) => {
+                const dlDisabled = !exportAvailable || downloading !== null || sending !== null
+                const sendDisabled = !exportAvailable || !status.email_configured || downloading !== null || sending !== null
+                return (
+                  <div key={range} style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      onClick={() => !dlDisabled && handleDownload(range)}
+                      disabled={dlDisabled}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8,
+                        padding: '10px 18px', borderRadius: 8,
+                        border: primary ? 'none' : '1px solid #E5E7EB',
+                        background: primary ? (dlDisabled ? '#6B7280' : '#111827') : '#fff',
+                        color: primary ? '#fff' : (dlDisabled ? '#9CA3AF' : '#374151'),
+                        fontSize: 13, fontWeight: 600,
+                        cursor: dlDisabled ? 'not-allowed' : 'pointer',
+                        opacity: (downloading !== null && downloading !== range) || (sending !== null) ? 0.5 : 1,
+                        transition: 'opacity 0.15s',
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                      <span>
+                        {downloading === range ? 'Downloading…' : label}
+                        <span style={{ display: 'block', fontSize: 11, fontWeight: 400, opacity: 0.7, marginTop: 1 }}>{desc}</span>
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => !sendDisabled && handleSendEmail(range)}
+                      disabled={sendDisabled}
+                      title={!status.email_configured ? 'Email not configured — set SMTP_USER, SMTP_PASS, AUDIT_EMAIL_TO' : `Send ${label} report via email`}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 6,
+                        padding: '10px 12px', borderRadius: 8,
+                        border: '1px solid #E5E7EB', background: '#fff',
+                        color: sendDisabled ? '#9CA3AF' : '#374151',
+                        fontSize: 13, fontWeight: 600,
+                        cursor: sendDisabled ? 'not-allowed' : 'pointer',
+                        opacity: (sending !== null && sending !== range) || (downloading !== null) ? 0.5 : 1,
+                        transition: 'opacity 0.15s',
+                      }}
+                    >
+                      {sending === range
+                        ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                      }
+                    </button>
+                  </div>
+                )
+              })}
             </div>
 
-            {!status.storage_configured ? (
-              <div style={{ fontSize: 13, color: '#DC2626', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 14px' }}>
-                Audit storage is not configured. Set <code style={{ fontFamily: 'monospace', fontSize: 12 }}>AUDIT_R2_BUCKET</code> in your environment to enable exports.
+            {/* Custom date range */}
+            <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid #F1F5F9' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#6B7280', marginBottom: 10 }}>Custom Range</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)}
+                  style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid #E5E7EB', fontSize: 13, color: '#374151', background: '#fff' }} />
+                <span style={{ fontSize: 13, color: '#9CA3AF' }}>to</span>
+                <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)}
+                  style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid #E5E7EB', fontSize: 13, color: '#374151', background: '#fff' }} />
+                <button
+                  onClick={() => handleDownload('custom')}
+                  disabled={!exportAvailable || !dateRangeValid || downloading !== null || sending !== null}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 7,
+                    border: '1px solid #E5E7EB', background: '#fff', fontSize: 13, fontWeight: 600,
+                    color: (!dateRangeValid || !exportAvailable) ? '#9CA3AF' : '#374151',
+                    cursor: (!dateRangeValid || !exportAvailable) ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  {downloading === 'custom' ? 'Downloading…' : 'Download'}
+                </button>
+                <button
+                  onClick={() => handleSendEmail('custom')}
+                  disabled={!exportAvailable || !status.email_configured || !dateRangeValid || downloading !== null || sending !== null}
+                  title={!status.email_configured ? 'Email not configured — set SMTP_USER, SMTP_PASS, AUDIT_EMAIL_TO' : 'Send custom range report via email'}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderRadius: 7,
+                    border: '1px solid #E5E7EB', background: '#fff', fontSize: 13, fontWeight: 600,
+                    color: (!dateRangeValid || !exportAvailable || !status.email_configured) ? '#9CA3AF' : '#374151',
+                    cursor: (!dateRangeValid || !exportAvailable || !status.email_configured) ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {sending === 'custom'
+                    ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                  }
+                  {sending === 'custom' ? 'Sending…' : 'Send Email'}
+                </button>
               </div>
-            ) : (
-              <>
-                {!status.csv_exists && (
-                  <div style={{ fontSize: 13, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '10px 14px', marginBottom: 14 }}>
-                    No audit CSV found yet. Only orders created after the audit feature was enabled are logged — existing orders from before are not included.
-                  </div>
-                )}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                  {([
-                    { range: 'all'   as const, label: 'All Orders', desc: 'Every order ever logged', primary: true },
-                    { range: 'month' as const, label: 'This Month', desc: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long', year: 'numeric' }), primary: false },
-                    { range: 'today' as const, label: 'Today',      desc: new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }), primary: false },
-                  ]).map(({ range, label, desc, primary }) => {
-                    const dlDisabled = !status.csv_exists || downloading !== null || sending !== null
-                    const sendDisabled = !status.csv_exists || !status.email_configured || downloading !== null || sending !== null
-                    return (
-                      <div key={range} style={{ display: 'flex', gap: 4 }}>
-                        <button
-                          onClick={() => !dlDisabled && handleDownload(range)}
-                          disabled={dlDisabled}
-                          style={{
-                            display: 'flex', alignItems: 'center', gap: 8,
-                            padding: '10px 18px', borderRadius: 8,
-                            border: primary ? 'none' : '1px solid #E5E7EB',
-                            background: primary ? (dlDisabled ? '#6B7280' : '#111827') : '#fff',
-                            color: primary ? '#fff' : (dlDisabled ? '#9CA3AF' : '#374151'),
-                            fontSize: 13, fontWeight: 600,
-                            cursor: dlDisabled ? 'not-allowed' : 'pointer',
-                            opacity: (downloading !== null && downloading !== range) || (sending !== null) ? 0.5 : 1,
-                            transition: 'opacity 0.15s',
-                          }}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                          <span>
-                            {downloading === range ? 'Downloading…' : label}
-                            <span style={{ display: 'block', fontSize: 11, fontWeight: 400, opacity: 0.7, marginTop: 1 }}>{desc}</span>
-                          </span>
-                        </button>
-                        <button
-                          onClick={() => !sendDisabled && handleSendEmail(range)}
-                          disabled={sendDisabled}
-                          title={!status.email_configured ? 'Email not configured — set SMTP_USER, SMTP_PASS, AUDIT_EMAIL_TO' : `Send ${label} report via email`}
-                          style={{
-                            display: 'flex', alignItems: 'center', gap: 6,
-                            padding: '10px 12px', borderRadius: 8,
-                            border: '1px solid #E5E7EB', background: '#fff',
-                            color: sendDisabled ? '#9CA3AF' : '#374151',
-                            fontSize: 13, fontWeight: 600,
-                            cursor: sendDisabled ? 'not-allowed' : 'pointer',
-                            opacity: (sending !== null && sending !== range) || (downloading !== null) ? 0.5 : 1,
-                            transition: 'opacity 0.15s',
-                          }}
-                        >
-                          {sending === range
-                            ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                            : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-                          }
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
+              {fromDate && toDate && !dateRangeValid && (
+                <p style={{ color: '#DC2626', fontSize: 13 }}>The end date must be on or after the start date.</p>
+              )}
+            </div>
 
-                {/* Custom date range */}
-                <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid #F1F5F9' }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#6B7280', marginBottom: 10 }}>Custom Range</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)}
-                      style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid #E5E7EB', fontSize: 13, color: '#374151', background: '#fff' }} />
-                    <span style={{ fontSize: 13, color: '#9CA3AF' }}>to</span>
-                    <input type="date" value={toDate} onChange={e => setToDate(e.target.value)}
-                      style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid #E5E7EB', fontSize: 13, color: '#374151', background: '#fff' }} />
-                    <button
-                      onClick={() => handleDownload('custom')}
-                      disabled={!status.csv_exists || !fromDate || !toDate || downloading !== null || sending !== null}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 7,
-                        border: '1px solid #E5E7EB', background: '#fff', fontSize: 13, fontWeight: 600,
-                        color: (!fromDate || !toDate || !status.csv_exists) ? '#9CA3AF' : '#374151',
-                        cursor: (!fromDate || !toDate || !status.csv_exists) ? 'not-allowed' : 'pointer',
-                      }}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                      {downloading === 'custom' ? 'Downloading…' : 'Download'}
-                    </button>
-                    <button
-                      onClick={() => handleSendEmail('custom')}
-                      disabled={!status.csv_exists || !status.email_configured || !fromDate || !toDate || downloading !== null || sending !== null}
-                      title={!status.email_configured ? 'Email not configured — set SMTP_USER, SMTP_PASS, AUDIT_EMAIL_TO' : 'Send custom range report via email'}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderRadius: 7,
-                        border: '1px solid #E5E7EB', background: '#fff', fontSize: 13, fontWeight: 600,
-                        color: (!fromDate || !toDate || !status.csv_exists || !status.email_configured) ? '#9CA3AF' : '#374151',
-                        cursor: (!fromDate || !toDate || !status.csv_exists || !status.email_configured) ? 'not-allowed' : 'pointer',
-                      }}
-                    >
-                      {sending === 'custom'
-                        ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                        : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-                      }
-                      {sending === 'custom' ? 'Sending…' : 'Send Email'}
-                    </button>
-                  </div>
-                </div>
-
-                {sendResult && (
-                  <div style={{ marginTop: 12, fontSize: 13, fontWeight: 600, color: sendResult.ok ? '#059669' : '#DC2626' }}>
-                    {sendResult.ok ? '✓ ' : '✗ '}{sendResult.message}
-                  </div>
-                )}
-              </>
+            {sendResult && (
+              <div style={{ marginTop: 12, fontSize: 13, fontWeight: 600, color: sendResult.ok ? '#059669' : '#DC2626' }}>
+                {sendResult.ok ? '✓ ' : '✗ '}{sendResult.message}
+              </div>
             )}
 
             {/* R2 connection test */}

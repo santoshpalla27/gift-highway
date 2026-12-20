@@ -234,7 +234,7 @@ func (h *OrderHandler) UpdateOrder(c *gin.Context) {
 		req.AssignedTo = []string(old.AssignedTo)
 	}
 
-	if err := h.orderService.UpdateOrder(ctx, id, req); err != nil {
+	if err := h.orderService.UpdateOrder(ctx, id, uid, req); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update order"})
 		return
 	}
@@ -320,7 +320,6 @@ func (h *OrderHandler) UpdateStatus(c *gin.Context) {
 		return
 	}
 
-
 	// Only admins may mark an order as delivered or cancelled
 	if req.Status == "delivered" || req.Status == "cancelled" {
 		role, _ := c.Get("user_role")
@@ -330,7 +329,7 @@ func (h *OrderHandler) UpdateStatus(c *gin.Context) {
 		}
 	}
 
-	if err := h.orderService.UpdateStatus(ctx, id, req); err != nil {
+	if err := h.orderService.UpdateStatus(ctx, id, uid, req); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update status"})
 		return
 	}
@@ -371,7 +370,6 @@ func (h *OrderHandler) ArchiveOrder(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to archive order"})
 		return
 	}
-	h.orderService.ScheduleOrderAuditSync([]string{id})
 	c.JSON(http.StatusOK, gin.H{"message": "archived"})
 }
 
@@ -396,9 +394,7 @@ func (h *OrderHandler) RestoreOrder(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	uid := userID.(string)
 
-	if err := h.restoreOrder(c.Request.Context(), id, uid); err == nil {
-		h.orderService.ScheduleOrderAuditSync([]string{id})
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if err := h.restoreOrder(c.Request.Context(), id, uid); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to restore order"})
 		return
 	}
@@ -406,7 +402,7 @@ func (h *OrderHandler) RestoreOrder(c *gin.Context) {
 }
 
 func (h *OrderHandler) restoreOrder(ctx context.Context, id, uid string) error {
-	if err := h.orderService.RestoreOrder(ctx, id); err != nil {
+	if err := h.orderService.RestoreOrder(ctx, id, uid); err != nil {
 		return err
 	}
 	if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtOrderRestored, nil); err == nil {
@@ -452,7 +448,7 @@ func (h *OrderHandler) PermanentDelete(c *gin.Context) {
 		return
 	}
 
-	if err := h.orderService.PermanentDeleteOrder(c.Request.Context(), id); errors.Is(err, sql.ErrNoRows) {
+	if err := h.orderService.PermanentDeleteOrder(c.Request.Context(), id, c.GetString("user_id")); errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusConflict, gin.H{"error": "order is no longer in Trash"})
 		return
 	} else if err != nil {

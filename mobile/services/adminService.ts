@@ -16,6 +16,8 @@ export interface AuditStatus {
   csv_size_bytes: number
   csv_row_count: number
   csv_last_modified: string | null
+  storage_error?: string
+  pending_exports: number | null
   email_to: string
   next_daily_report: string
   next_monthly_report: string

@@ -25,45 +25,41 @@ type orderBatchResult struct {
 
 func (h *OrderHandler) BulkArchive(c *gin.Context) {
 	uid := c.GetString("user_id")
-	ids := runOrderBatch(c, func(ctx context.Context, id string) error {
+	runOrderBatch(c, func(ctx context.Context, id string) error {
 		return h.archiveOrder(ctx, id, uid)
 	})
-	h.orderService.ScheduleOrderAuditSync(ids)
 }
 
 func (h *OrderHandler) BulkRestore(c *gin.Context) {
 	uid := c.GetString("user_id")
-	ids := runOrderBatch(c, func(ctx context.Context, id string) error {
+	runOrderBatch(c, func(ctx context.Context, id string) error {
 		return h.restoreOrder(ctx, id, uid)
 	})
-	h.orderService.ScheduleOrderAuditSync(ids)
 }
 
 func (h *OrderHandler) BulkPermanentDelete(c *gin.Context) {
 	var storageKeys []string
-	var orderNumbers []int
+	uid := c.GetString("user_id")
 	runOrderBatch(c, func(ctx context.Context, id string) error {
-		orderNumber, keys, err := h.orderService.DeleteArchivedOrder(ctx, id)
+		keys, err := h.orderService.DeleteArchivedOrder(ctx, id, uid)
 		if err != nil {
 			return err
 		}
 		storageKeys = append(storageKeys, keys...)
-		orderNumbers = append(orderNumbers, orderNumber)
 		h.broadcastPermanentDelete(id)
 		return nil
 	})
 	h.orderService.ScheduleDeletedOrderFileCleanup(storageKeys)
-	h.orderService.ScheduleDeletedOrderAudit(orderNumbers)
 }
 
-func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) []string {
+func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 	var request struct {
 		IDs []string `json:"ids"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil || len(request.IDs) < 1 || len(request.IDs) > maxOrderBatchSize {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provide between 1 and 50 order IDs"})
-		return nil
+		return
 	}
 
 	ids := make([]string, 0, len(request.IDs))
@@ -72,7 +68,7 @@ func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) []
 		id, err := uuid.Parse(rawID)
 		if err != nil || id == uuid.Nil || len(rawID) != 36 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid order ID"})
-			return nil
+			return
 		}
 		if _, duplicate := seen[id]; !duplicate {
 			seen[id] = struct{}{}
@@ -94,7 +90,6 @@ func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) []
 	}
 	encoder := json.NewEncoder(c.Writer)
 	results := make([]orderBatchResult, 0, len(ids))
-	succeeded := make([]string, 0, len(ids))
 	for _, id := range ids {
 		err := ctx.Err()
 		started := err == nil
@@ -111,8 +106,6 @@ func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) []
 			result.Reason = orderBatchFailureReason(err, started)
 			log.Warn().Err(err).Str("batch_reference", reference).Str("order_id", id).
 				Str("reason", result.Reason).Str("route", c.FullPath()).Msg("order batch item failed")
-		default:
-			succeeded = append(succeeded, id)
 		}
 		if stream {
 			if err := encoder.Encode(gin.H{"result": result, "reference": reference}); err != nil {
@@ -126,7 +119,6 @@ func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) []
 	if !stream {
 		c.JSON(http.StatusOK, gin.H{"results": results, "reference": reference})
 	}
-	return succeeded
 }
 
 func orderBatchFailureReason(err error, started bool) string {

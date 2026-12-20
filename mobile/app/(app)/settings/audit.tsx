@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   View,
@@ -15,10 +16,8 @@ import { Ionicons } from '@expo/vector-icons'
 import { router } from 'expo-router'
 import DateTimePicker from '@react-native-community/datetimepicker'
 import { adminService, AuditStatus } from '../../../services/adminService'
-import { useAuthStore } from '../../../store/authStore'
+import { apiClient } from '../../../services/apiClient'
 import { formatDate, formatDateTime, datePickerToIST } from '../../../utils/date'
-
-const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8080/api/v1')
 
 function formatBytes(bytes: number) {
   if (bytes === 0) return '0 B'
@@ -98,11 +97,11 @@ function DatePickerModal({
 
 export default function AuditScreen() {
   const insets = useSafeAreaInsets()
-  const { accessToken } = useAuthStore()
 
   const [status, setStatus] = useState<AuditStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const [basis, setBasis] = useState<'created' | 'activity'>('created')
   const [downloading, setDownloading] = useState<DownloadRange | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
@@ -110,6 +109,10 @@ export default function AuditScreen() {
   // Custom date range stored as YYYY-MM-DD strings
   const [fromDate, setFromDate] = useState(toYMD(new Date()))
   const [toDate, setToDate] = useState(toYMD(new Date()))
+
+  const exportAvailable = basis === 'activity' || !!status?.csv_exists
+  const dateRangeValid = fromDate <= toDate
+  const customDisabled = !exportAvailable || !dateRangeValid || downloading !== null
 
   // iOS picker state
   const [showFromPicker, setShowFromPicker] = useState(false)
@@ -147,52 +150,55 @@ export default function AuditScreen() {
   }
 
   const handleDownload = async (range: DownloadRange) => {
-    if (!accessToken) return
+    if (!exportAvailable || (range === 'custom' && !dateRangeValid)) return
     setDownloading(range)
     try {
-      const suffix = range === 'custom'
-        ? `range=custom&from=${fromDate}&to=${toDate}`
-        : `range=${range}`
-      const url = `${API_BASE_URL}/admin/audit/download?${suffix}`
-
+      const params = { basis, range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
+      const { data, headers } = await apiClient.get<string>('/admin/audit/download', {
+        params,
+        responseType: 'text',
+      })
+      const disposition = headers['content-disposition'] ?? ''
+      const match = disposition.match(/filename="?([a-zA-Z0-9_-]+\.csv)"?/)
+      const filename = match?.[1] ?? `${basis === 'activity' ? 'order_activity' : 'orders'}_${range}_${toYMD(new Date())}.csv`
       if (Platform.OS === 'web') {
-        // Web: fetch as blob and trigger browser download
-        const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
-        if (!res.ok) { alert('Download failed. The CSV may not exist yet.'); return }
-        const blob = await res.blob()
-        const disposition = res.headers.get('content-disposition') ?? ''
-        const match = disposition.match(/filename="?([^"]+)"?/)
-        const filename = match ? match[1] : `orders_${range}_${toYMD(new Date())}.csv`
-        const objectUrl = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = objectUrl; a.download = filename; a.click()
+        const objectUrl = URL.createObjectURL(new Blob([data], { type: 'text/csv;charset=utf-8' }))
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = filename
+        link.click()
         URL.revokeObjectURL(objectUrl)
-      } else {
-        // Native: download to cache then share
-        const FileSystem = await import('expo-file-system/legacy')
-        const Sharing = await import('expo-sharing')
-        const label = range === 'custom' ? `${fromDate}_to_${toDate}` : range === 'today' ? toYMD(new Date()) : range
-        const dest = FileSystem.cacheDirectory + `orders_${label}.csv`
-        const result = await FileSystem.downloadAsync(url, dest, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
-        if (result.status !== 200) {
-          Alert.alert('Download failed', 'The server returned an error. Check that the CSV exists.')
-          return
-        }
-        const canShare = await Sharing.isAvailableAsync()
-        if (canShare) {
-          await Sharing.shareAsync(result.uri, { mimeType: 'text/csv', UTI: 'public.comma-separated-values-text' })
-        } else {
-          Alert.alert('Saved', `CSV saved to:\n${result.uri}`)
-        }
+        return
       }
-    } catch {
-      const msg = Platform.OS === 'web'
-        ? 'Download failed. The CSV may not exist yet — create some orders first.'
-        : 'Could not download the CSV. Make sure the audit CSV exists.'
-      if (Platform.OS === 'web') alert(msg)
-      else Alert.alert('Download failed', msg)
+
+      const FileSystem = await import('expo-file-system/legacy')
+      const Sharing = await import('expo-sharing')
+      if (!FileSystem.cacheDirectory) throw new Error('Temporary storage is unavailable.')
+      const canShare = await Sharing.isAvailableAsync()
+      const dest = FileSystem.cacheDirectory + Date.now() + '_' + filename
+      let keepFile = false
+      try {
+        await FileSystem.writeAsStringAsync(dest, data)
+        if (canShare) {
+          await Sharing.shareAsync(dest, { mimeType: 'text/csv', UTI: 'public.comma-separated-values-text' })
+        } else {
+          keepFile = true
+          Alert.alert('Saved', `CSV saved to:\n${dest}`)
+        }
+      } finally {
+        if (!keepFile) await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => undefined)
+      }
+    } catch (err) {
+      const data = isAxiosError(err) ? err.response?.data : undefined
+      let message = 'Could not download the audit CSV.'
+      try {
+        message = (typeof data === 'string' ? JSON.parse(data) : data)?.error ?? message
+      } catch {
+        // A non-JSON response has no server error message to show.
+      }
+      if (err instanceof Error && !isAxiosError(err)) message = err.message
+      if (Platform.OS === 'web') alert(message)
+      else Alert.alert('Download failed', message)
     } finally {
       setDownloading(null)
     }
@@ -232,16 +238,16 @@ export default function AuditScreen() {
           {/* System Status */}
           <SectionCard title="SYSTEM STATUS">
             {([
-              { label: 'R2 Storage', ok: status.storage_configured, detail: status.storage_configured ? 'Connected' : 'Not configured' },
+              { label: 'R2 Storage', ok: status.storage_configured, detail: status.storage_configured ? 'Configured' : 'Not configured' },
               { label: 'Email Reports', ok: status.email_configured, detail: status.email_configured ? status.email_to : 'Not configured' },
-              { label: 'CSV File', ok: status.csv_exists, detail: status.csv_exists ? 'Found on R2' : 'Not created yet' },
+              { label: 'CSV File', ok: status.csv_exists, detail: status.csv_exists ? 'Found on R2' : status.storage_error ?? 'Not created yet' },
             ]).map((row, i, arr) => (
               <View key={row.label}>
                 <View style={S.statusRow}>
                   <StatusIndicator ok={row.ok} />
                   <View style={S.statusBody}>
                     <Text style={S.statusLabel}>{row.label}</Text>
-                    <Text style={[S.statusDetail, { color: row.ok ? '#059669' : '#DC2626' }]} numberOfLines={1}>
+                    <Text style={[S.statusDetail, { color: row.ok ? '#059669' : '#DC2626' }]}>
                       {row.detail}
                     </Text>
                   </View>
@@ -249,6 +255,9 @@ export default function AuditScreen() {
                 {i < arr.length - 1 && <View style={S.sep} />}
               </View>
             ))}
+            {status.pending_exports != null && status.pending_exports > 0 && (
+              <InfoRow label="Changes waiting for CSV export" value={status.pending_exports.toLocaleString()} />
+            )}
           </SectionCard>
 
           {/* CSV Details */}
@@ -264,130 +273,145 @@ export default function AuditScreen() {
 
           {/* Schedule */}
           <SectionCard title="REPORT SCHEDULE">
-            <InfoRow label="Next daily" value={formatDateTime(status.next_daily_report)} />
+            <InfoRow label="Daily schedule" value={formatDateTime(status.next_daily_report)} />
             <View style={S.sep} />
-            <InfoRow label="Next monthly" value={formatDateTime(status.next_monthly_report)} />
+            <InfoRow label="Monthly schedule" value={formatDateTime(status.next_monthly_report)} />
           </SectionCard>
 
           {/* Export */}
           <SectionCard title="MANUAL EXPORT">
-            {!status.storage_configured ? (
-              <View style={S.alertBox}>
-                <Ionicons name="warning-outline" size={16} color="#DC2626" />
-                <Text style={S.alertText}>Audit storage is not configured. Set AUDIT_R2_BUCKET in your environment.</Text>
+            <View accessibilityRole="radiogroup" accessibilityLabel="Report type" style={{ marginBottom: 12 }}>
+              {(['created', 'activity'] as const).map(option => (
+                <TouchableOpacity
+                  key={option}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: basis === option, disabled: downloading !== null }}
+                  disabled={downloading !== null}
+                  onPress={() => setBasis(option)}
+                  style={[S.dlBtn, basis === option && S.dlBtnPrimary, { marginBottom: 6 }]}
+                >
+                  <Text style={[S.dlBtnText, basis === option && S.dlBtnTextPrimary]}>
+                    {option === 'created' ? 'Orders by creation date' : 'Activity by action date'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {basis === 'activity' && (
+              <Text style={{ color: '#6B7280', marginBottom: 12 }}>
+                Includes order actions recorded since activity tracking began.
+              </Text>
+            )}
+            {!exportAvailable && (
+              <View style={[S.alertBox, S.alertWarn]}>
+                <Ionicons name="information-circle-outline" size={16} color="#92400E" />
+                <Text style={[S.alertText, { color: '#92400E' }]}>
+                  {status.storage_error ?? (status.storage_configured ? 'The orders CSV is not available yet.' : 'Configure R2 storage to enable the orders CSV.')}
+                </Text>
               </View>
-            ) : (
-              <>
-                {!status.csv_exists && (
-                  <View style={[S.alertBox, S.alertWarn]}>
-                    <Ionicons name="information-circle-outline" size={16} color="#92400E" />
-                    <Text style={[S.alertText, { color: '#92400E' }]}>
-                      No CSV yet. Create an order to generate the first audit entry.
-                    </Text>
-                  </View>
-                )}
+            )}
 
-                {([
-                  { range: 'all' as const, label: 'All Orders', icon: 'download-outline' as const, primary: true },
-                  { range: 'month' as const, label: 'This Month', icon: 'calendar-outline' as const, primary: false },
-                  { range: 'today' as const, label: 'Today', icon: 'today-outline' as const, primary: false },
-                ]).map(({ range, label, icon, primary }) => {
-                  const disabled = !status.csv_exists || downloading !== null
-                  const isLoading = downloading === range
-                  return (
-                    <TouchableOpacity
-                      key={range}
-                      style={[S.dlBtn, primary && S.dlBtnPrimary, disabled && S.dlBtnDisabled, { marginBottom: 10 }]}
-                      onPress={() => !disabled && handleDownload(range)}
-                      disabled={disabled}
-                      activeOpacity={0.7}
-                    >
-                      {isLoading
-                        ? <ActivityIndicator size="small" color={primary ? '#fff' : '#4F46E5'} />
-                        : <Ionicons name={icon} size={16} color={primary ? '#fff' : disabled ? '#9CA3AF' : '#4F46E5'} />
-                      }
-                      <Text style={[S.dlBtnText, primary && S.dlBtnTextPrimary, disabled && S.dlBtnTextDisabled]}>
-                        {isLoading ? 'Downloading…' : label}
-                      </Text>
-                    </TouchableOpacity>
-                  )
-                })}
+            {([
+              { range: 'all' as const, label: basis === 'activity' ? 'All Activity' : 'All Orders', icon: 'download-outline' as const, primary: true },
+              { range: 'month' as const, label: 'This Month', icon: 'calendar-outline' as const, primary: false },
+              { range: 'today' as const, label: 'Today', icon: 'today-outline' as const, primary: false },
+            ]).map(({ range, label, icon, primary }) => {
+              const disabled = !exportAvailable || downloading !== null
+              const isLoading = downloading === range
+              return (
+                <TouchableOpacity
+                  key={range}
+                  style={[S.dlBtn, primary && S.dlBtnPrimary, disabled && S.dlBtnDisabled, { marginBottom: 10 }]}
+                  onPress={() => !disabled && handleDownload(range)}
+                  disabled={disabled}
+                  activeOpacity={0.7}
+                >
+                  {isLoading
+                    ? <ActivityIndicator size="small" color={primary ? '#fff' : '#4F46E5'} />
+                    : <Ionicons name={icon} size={16} color={primary ? '#fff' : disabled ? '#9CA3AF' : '#4F46E5'} />
+                  }
+                  <Text style={[S.dlBtnText, primary && S.dlBtnTextPrimary, disabled && S.dlBtnTextDisabled]}>
+                    {isLoading ? 'Downloading…' : label}
+                  </Text>
+                </TouchableOpacity>
+              )
+            })}
 
-                {/* Custom range */}
-                <View style={S.customSection}>
-                  <Text style={S.customTitle}>Custom Range</Text>
-                  <View style={S.dateRow}>
-                    {/* From */}
-                    <View style={S.datePickerWrap}>
-                      <Text style={S.datePickerLabel}>From</Text>
-                      <TouchableOpacity
-                        style={S.datePicker}
-                        onPress={() => {
-                          if (Platform.OS === 'ios') setShowFromPicker(true)
-                          else setAndroidFromOpen(true)
-                        }}
-                      >
-                        <Text style={S.datePickerText}>{formatDate(fromDate)}</Text>
-                        <Ionicons name="calendar-outline" size={15} color="#6B7280" />
-                      </TouchableOpacity>
-                    </View>
-                    {/* To */}
-                    <View style={S.datePickerWrap}>
-                      <Text style={S.datePickerLabel}>To</Text>
-                      <TouchableOpacity
-                        style={S.datePicker}
-                        onPress={() => {
-                          if (Platform.OS === 'ios') setShowToPicker(true)
-                          else setAndroidToOpen(true)
-                        }}
-                      >
-                        <Text style={S.datePickerText}>{formatDate(toDate)}</Text>
-                        <Ionicons name="calendar-outline" size={15} color="#6B7280" />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  {/* Android inline pickers */}
-                  {Platform.OS === 'android' && androidFromOpen && (
-                    <DateTimePicker
-                      value={new Date(fromDate + 'T00:00:00')}
-                      mode="date"
-                      display="default"
-                      onChange={(event, d) => {
-                        setAndroidFromOpen(false)
-                        if (event.type === 'set' && d) setFromDate(toYMD(d))
-                      }}
-                    />
-                  )}
-                  {Platform.OS === 'android' && androidToOpen && (
-                    <DateTimePicker
-                      value={new Date(toDate + 'T00:00:00')}
-                      mode="date"
-                      display="default"
-                      onChange={(event, d) => {
-                        setAndroidToOpen(false)
-                        if (event.type === 'set' && d) setToDate(toYMD(d))
-                      }}
-                    />
-                  )}
-
+            {/* Custom range */}
+            <View style={S.customSection}>
+              <Text style={S.customTitle}>Custom Range</Text>
+              <View style={S.dateRow}>
+                {/* From */}
+                <View style={S.datePickerWrap}>
+                  <Text style={S.datePickerLabel}>From</Text>
                   <TouchableOpacity
-                    style={[S.dlBtn, (!status.csv_exists || downloading !== null) && S.dlBtnDisabled]}
-                    onPress={() => handleDownload('custom')}
-                    disabled={!status.csv_exists || downloading !== null}
-                    activeOpacity={0.7}
+                    style={S.datePicker}
+                    onPress={() => {
+                      if (Platform.OS === 'ios') setShowFromPicker(true)
+                      else setAndroidFromOpen(true)
+                    }}
                   >
-                    {downloading === 'custom'
-                      ? <ActivityIndicator size="small" color="#4F46E5" />
-                      : <Ionicons name="download-outline" size={16} color={!status.csv_exists ? '#9CA3AF' : '#4F46E5'} />
-                    }
-                    <Text style={[S.dlBtnText, (!status.csv_exists || downloading !== null) && S.dlBtnTextDisabled]}>
-                      {downloading === 'custom' ? 'Downloading…' : 'Download Custom Range'}
-                    </Text>
+                    <Text style={S.datePickerText}>{formatDate(fromDate)}</Text>
+                    <Ionicons name="calendar-outline" size={15} color="#6B7280" />
                   </TouchableOpacity>
                 </View>
-              </>
-            )}
+                {/* To */}
+                <View style={S.datePickerWrap}>
+                  <Text style={S.datePickerLabel}>To</Text>
+                  <TouchableOpacity
+                    style={S.datePicker}
+                    onPress={() => {
+                      if (Platform.OS === 'ios') setShowToPicker(true)
+                      else setAndroidToOpen(true)
+                    }}
+                  >
+                    <Text style={S.datePickerText}>{formatDate(toDate)}</Text>
+                    <Ionicons name="calendar-outline" size={15} color="#6B7280" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Android inline pickers */}
+              {Platform.OS === 'android' && androidFromOpen && (
+                <DateTimePicker
+                  value={new Date(fromDate + 'T00:00:00')}
+                  mode="date"
+                  display="default"
+                  onChange={(event, d) => {
+                    setAndroidFromOpen(false)
+                    if (event.type === 'set' && d) setFromDate(toYMD(d))
+                  }}
+                />
+              )}
+              {Platform.OS === 'android' && androidToOpen && (
+                <DateTimePicker
+                  value={new Date(toDate + 'T00:00:00')}
+                  mode="date"
+                  display="default"
+                  onChange={(event, d) => {
+                    setAndroidToOpen(false)
+                    if (event.type === 'set' && d) setToDate(toYMD(d))
+                  }}
+                />
+              )}
+
+              {!dateRangeValid && (
+                <Text style={{ color: '#DC2626', marginBottom: 8 }}>The end date must be on or after the start date.</Text>
+              )}
+              <TouchableOpacity
+                style={[S.dlBtn, customDisabled && S.dlBtnDisabled]}
+                onPress={() => handleDownload('custom')}
+                disabled={customDisabled}
+                activeOpacity={0.7}
+              >
+                {downloading === 'custom'
+                  ? <ActivityIndicator size="small" color="#4F46E5" />
+                  : <Ionicons name="download-outline" size={16} color={customDisabled ? '#9CA3AF' : '#4F46E5'} />
+                }
+                <Text style={[S.dlBtnText, customDisabled && S.dlBtnTextDisabled]}>
+                  {downloading === 'custom' ? 'Downloading…' : 'Download Custom Range'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </SectionCard>
 
           {/* Test R2 */}

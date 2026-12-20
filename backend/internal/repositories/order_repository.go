@@ -216,12 +216,6 @@ func (r *OrderRepository) GetByID(ctx context.Context, id string) (*models.Order
 	return o, err
 }
 
-func (r *OrderRepository) GetByIDs(ctx context.Context, ids []string) ([]*models.OrderWithNames, error) {
-	var orders []*models.OrderWithNames
-	err := r.db.SelectContext(ctx, &orders, orderSelectBase+"WHERE o.id = ANY($1::uuid[])", pq.Array(ids))
-	return orders, err
-}
-
 func (r *OrderRepository) Create(ctx context.Context, o *models.Order, assignedTo []string) (*models.OrderWithNames, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -249,13 +243,20 @@ func (r *OrderRepository) Create(ctx context.Context, o *models.Order, assignedT
 		}
 	}
 
-	if err = tx.Commit(); err != nil {
+	created, err := loadOrderSnapshot(ctx, tx, o.ID)
+	if err != nil {
 		return nil, err
 	}
-	return r.GetByID(ctx, o.ID)
+	if err := recordOrderAudit(ctx, tx, created, o.CreatedBy, "created"); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
-func (r *OrderRepository) Update(ctx context.Context, id, orderDescription, orderSource, description, customerName, contactNumber, priority string, assignedTo []string, dueDate *string, dueTime *string, orderValue *float64) error {
+func (r *OrderRepository) Update(ctx context.Context, id, actorID, orderDescription, orderSource, description, customerName, contactNumber, priority string, assignedTo []string, dueDate *string, dueTime *string, orderValue *float64) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -291,39 +292,28 @@ func (r *OrderRepository) Update(ctx context.Context, id, orderDescription, orde
 		}
 	}
 
-	return tx.Commit()
+	return commitOrderAudit(ctx, tx, id, actorID, "updated")
 }
 
-func (r *OrderRepository) UpdateStatus(ctx context.Context, id, status string) error {
-	_, err := r.db.ExecContext(ctx, `
+func (r *OrderRepository) UpdateStatus(ctx context.Context, id, actorID, status string) error {
+	return r.applyOrderChange(ctx, id, actorID, "status_changed", `
 		UPDATE orders SET status=$1, updated_at=NOW() WHERE id=$2
 	`, status, id)
-	return err
 }
 
 // Archive marks an order as archived.
 func (r *OrderRepository) Archive(ctx context.Context, id, archivedBy string) error {
-	result, err := r.db.ExecContext(ctx, `
+	return r.applyOrderChange(ctx, id, archivedBy, "archived", `
 		UPDATE orders SET is_archived=true, archived_at=NOW(), archived_by=$1, updated_at=NOW()
 		WHERE id=$2 AND is_archived=false
 	`, archivedBy, id)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err == nil && affected == 0 {
-		return sql.ErrNoRows
-	}
-	return err
 }
 
 // Restore un-archives an order.
-func (r *OrderRepository) Restore(ctx context.Context, id string) error {
-	var orderNumber int
-	return r.db.GetContext(ctx, &orderNumber, `
+func (r *OrderRepository) Restore(ctx context.Context, id, actorID string) error {
+	return r.applyOrderChange(ctx, id, actorID, "restored", `
 		UPDATE orders SET is_archived=false, archived_at=NULL, archived_by=NULL, updated_at=NOW()
 		WHERE id=$1 AND is_archived=true
-		RETURNING order_number
 	`, id)
 }
 
@@ -366,11 +356,11 @@ func (r *OrderRepository) ListTrash(ctx context.Context, limit, offset int) ([]*
 
 // PermanentDelete deletes an archived order and all related data from the database.
 // All child tables have ON DELETE CASCADE so deleting the order handles everything.
-// The order number and R2 keys are returned for audit and storage cleanup.
-func (r *OrderRepository) PermanentDelete(ctx context.Context, id string) (int, []string, error) {
+// R2 keys are returned for storage cleanup.
+func (r *OrderRepository) PermanentDelete(ctx context.Context, id, actorID string) ([]string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	defer tx.Rollback()
 
@@ -379,7 +369,7 @@ func (r *OrderRepository) PermanentDelete(ctx context.Context, id string) (int, 
 	if err := tx.GetContext(ctx, &orderNumber, `
 		SELECT order_number FROM orders WHERE id=$1 AND is_archived=true FOR UPDATE
 	`, id); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 
 	var r2Keys []string
@@ -388,19 +378,26 @@ func (r *OrderRepository) PermanentDelete(ctx context.Context, id string) (int, 
 		UNION ALL
 		SELECT s3_key FROM portal_attachments WHERE order_id=$1
 	`, id); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 
+	order, err := loadOrderSnapshot(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := recordOrderAudit(ctx, tx, order, actorID, "deleted"); err != nil {
+		return nil, err
+	}
 	if err := tx.GetContext(ctx, &orderNumber, `
 		DELETE FROM orders WHERE id=$1 AND is_archived=true RETURNING order_number
 	`, id); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return orderNumber, r2Keys, nil
+	return r2Keys, nil
 }
 
 // nullableStr converts an empty string to nil for nullable DB columns.

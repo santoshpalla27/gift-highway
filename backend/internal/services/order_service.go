@@ -22,11 +22,10 @@ import (
 type OrderService struct {
 	orderRepo *repositories.OrderRepository
 	cfg       *config.Config
-	auditSvc  *AuditService
 }
 
-func NewOrderService(orderRepo *repositories.OrderRepository, cfg *config.Config, auditSvc *AuditService) *OrderService {
-	return &OrderService{orderRepo: orderRepo, cfg: cfg, auditSvc: auditSvc}
+func NewOrderService(orderRepo *repositories.OrderRepository, cfg *config.Config) *OrderService {
+	return &OrderService{orderRepo: orderRepo, cfg: cfg}
 }
 
 type CreateOrderRequest struct {
@@ -135,82 +134,39 @@ func (s *OrderService) CreateOrder(ctx context.Context, createdBy string, req Cr
 		DueTime:          req.DueTime,
 		OrderValue:       req.OrderValue,
 	}
-	created, err := s.orderRepo.Create(ctx, o, req.AssignedTo)
-	if err != nil {
-		return nil, err
-	}
-	if s.auditSvc != nil {
-		go s.auditSvc.AppendOrder(created)
-	}
-	return created, nil
+	return s.orderRepo.Create(ctx, o, req.AssignedTo)
 }
 
-func (s *OrderService) UpdateOrder(ctx context.Context, id string, req UpdateOrderRequest) error {
+func (s *OrderService) UpdateOrder(ctx context.Context, id, actorID string, req UpdateOrderRequest) error {
 	req.OrderDescription = utils.Strip(req.OrderDescription)
 	req.OrderSource = normalizeOrderSource(req.OrderSource)
 	req.Description = utils.Strip(req.Description)
 	req.CustomerName = utils.Strip(req.CustomerName)
 	req.ContactNumber = utils.Strip(req.ContactNumber)
-	if err := s.orderRepo.Update(ctx, id, req.OrderDescription, req.OrderSource, req.Description, req.CustomerName, req.ContactNumber, req.Priority, req.AssignedTo, req.DueDate, req.DueTime, req.OrderValue); err != nil {
-		return err
-	}
-	if s.auditSvc != nil {
-		orderID := id
-		go func() {
-			ctx2, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if o, err := s.orderRepo.GetByID(ctx2, orderID); err == nil {
-				s.auditSvc.SyncOrder(o)
-			}
-		}()
-	}
-	return nil
+	return s.orderRepo.Update(ctx, id, actorID, req.OrderDescription, req.OrderSource, req.Description, req.CustomerName, req.ContactNumber, req.Priority, req.AssignedTo, req.DueDate, req.DueTime, req.OrderValue)
 }
 
-func (s *OrderService) UpdateStatus(ctx context.Context, id string, req UpdateOrderStatusRequest) error {
-	if err := s.orderRepo.UpdateStatus(ctx, id, req.Status); err != nil {
-		return err
-	}
-	if s.auditSvc != nil {
-		orderID := id
-		go func() {
-			ctx2, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if o, err := s.orderRepo.GetByID(ctx2, orderID); err == nil {
-				s.auditSvc.SyncOrder(o)
-			}
-		}()
-	}
-	return nil
+func (s *OrderService) UpdateStatus(ctx context.Context, id, actorID string, req UpdateOrderStatusRequest) error {
+	return s.orderRepo.UpdateStatus(ctx, id, actorID, req.Status)
 }
 
 func (s *OrderService) ArchiveOrder(ctx context.Context, id, archivedBy string) error {
 	return s.orderRepo.Archive(ctx, id, archivedBy)
 }
 
-func (s *OrderService) RestoreOrder(ctx context.Context, id string) error {
-	return s.orderRepo.Restore(ctx, id)
-}
-
-func (s *OrderService) ScheduleOrderAuditSync(ids []string) {
-	if s.auditSvc == nil || len(ids) == 0 {
-		return
-	}
-	go s.auditSvc.SyncOrders(func(ctx context.Context) ([]*models.OrderWithNames, error) {
-		return s.orderRepo.GetByIDs(ctx, ids)
-	})
+func (s *OrderService) RestoreOrder(ctx context.Context, id, actorID string) error {
+	return s.orderRepo.Restore(ctx, id, actorID)
 }
 
 func (s *OrderService) ListTrash(ctx context.Context, limit, offset int) ([]*repositories.TrashOrder, int, error) {
 	return s.orderRepo.ListTrash(ctx, limit, offset)
 }
 
-func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id string) error {
-	orderNumber, r2Keys, err := s.DeleteArchivedOrder(ctx, id)
+func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id, actorID string) error {
+	r2Keys, err := s.DeleteArchivedOrder(ctx, id, actorID)
 	if err != nil {
 		return err
 	}
-	s.ScheduleDeletedOrderAudit([]int{orderNumber})
 	if len(r2Keys) > 0 && s.cfg != nil && s.cfg.R2AccountID != "" {
 		if err := s.deleteR2Objects(ctx, r2Keys); err != nil {
 			log.Warn().Err(err).Str("order_id", id).Msg("order attachment cleanup incomplete")
@@ -219,15 +175,9 @@ func (s *OrderService) PermanentDeleteOrder(ctx context.Context, id string) erro
 	return nil
 }
 
-// DeleteArchivedOrder returns the order number and storage keys for cleanup.
-func (s *OrderService) DeleteArchivedOrder(ctx context.Context, id string) (int, []string, error) {
-	return s.orderRepo.PermanentDelete(ctx, id)
-}
-
-func (s *OrderService) ScheduleDeletedOrderAudit(orderNumbers []int) {
-	if s.auditSvc != nil && len(orderNumbers) > 0 {
-		go s.auditSvc.MarkOrdersDeleted(orderNumbers)
-	}
+// DeleteArchivedOrder returns storage keys for cleanup after the database commit.
+func (s *OrderService) DeleteArchivedOrder(ctx context.Context, id, actorID string) ([]string, error) {
+	return s.orderRepo.PermanentDelete(ctx, id, actorID)
 }
 
 // ScheduleDeletedOrderFileCleanup keeps batch responses independent of storage latency.
