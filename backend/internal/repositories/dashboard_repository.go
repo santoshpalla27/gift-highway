@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -264,9 +265,45 @@ type UserMetricRow struct {
 	CancelledCount         int    `db:"cancelled_count"             json:"cancelled_count"`
 }
 
-func (r *DashboardRepository) GetUserMetrics(ctx context.Context) ([]UserMetricRow, error) {
-	var rows []UserMetricRow
-	err := r.db.SelectContext(ctx, &rows, `
+type UserMetricsSummary struct {
+	TotalOrders    int `db:"total_orders"    json:"total_orders"`
+	InProgress     int `db:"in_progress"     json:"in_progress"`
+	NeedsAttention int `db:"needs_attention" json:"needs_attention"`
+}
+
+type UserMetrics struct {
+	Users   []UserMetricRow    `json:"users"`
+	Summary UserMetricsSummary `json:"summary"`
+}
+
+const userMetricsSummaryQuery = `
+	WITH active_orders AS (
+		SELECT o.status, EXISTS (
+			SELECT 1 FROM order_assignees oa WHERE oa.order_id = o.id
+		) AS is_assigned
+		FROM orders o
+		WHERE o.is_archived = false
+	)
+	SELECT
+		COUNT(*) FILTER (WHERE is_assigned) AS total_orders,
+		COUNT(*) FILTER (WHERE is_assigned AND status IN ('working', 'making')) AS in_progress,
+		COUNT(*) FILTER (WHERE status IN ('yet_to_start', 'waiting_for_client')) AS needs_attention
+	FROM active_orders
+`
+
+func (r *DashboardRepository) GetUserMetrics(ctx context.Context) (UserMetrics, error) {
+	// Read the team totals and member workloads from the same snapshot.
+	tx, err := r.db.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return UserMetrics{}, err
+	}
+	defer tx.Rollback()
+
+	metrics := UserMetrics{Users: []UserMetricRow{}}
+	if err := tx.GetContext(ctx, &metrics.Summary, userMetricsSummaryQuery); err != nil {
+		return UserMetrics{}, err
+	}
+	err = tx.SelectContext(ctx, &metrics.Users, `
 		SELECT
 			u.id,
 			TRIM(u.first_name || ' ' || COALESCE(u.last_name, '')) AS name,
@@ -287,10 +324,10 @@ func (r *DashboardRepository) GetUserMetrics(ctx context.Context) ([]UserMetricR
 		GROUP BY u.id, u.first_name, u.last_name, u.email, u.role, u.is_active
 		ORDER BY total_assigned DESC, u.first_name
 	`)
-	if rows == nil {
-		rows = []UserMetricRow{}
+	if err != nil {
+		return UserMetrics{}, err
 	}
-	return rows, err
+	return metrics, tx.Commit()
 }
 
 func (r *DashboardRepository) GetMyUnreadCustomerOrders(ctx context.Context, userID string) ([]DashboardOrder, error) {

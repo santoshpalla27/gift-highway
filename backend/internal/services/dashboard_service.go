@@ -71,7 +71,7 @@ func (s *DashboardService) GetTeamDashboard(ctx context.Context, localDate strin
 	}, nil
 }
 
-func (s *DashboardService) GetUserMetrics(ctx context.Context) ([]repositories.UserMetricRow, error) {
+func (s *DashboardService) GetUserMetrics(ctx context.Context) (repositories.UserMetrics, error) {
 	return s.repo.GetUserMetrics(ctx)
 }
 

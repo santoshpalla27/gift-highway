@@ -38,12 +38,12 @@ func (h *DashboardHandler) GetTeamDashboard(c *gin.Context) {
 }
 
 func (h *DashboardHandler) GetUserMetrics(c *gin.Context) {
-	rows, err := h.svc.GetUserMetrics(c.Request.Context())
+	metrics, err := h.svc.GetUserMetrics(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load user metrics"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"users": rows})
+	c.JSON(http.StatusOK, metrics)
 }
 
 func (h *DashboardHandler) GetMyDashboard(c *gin.Context) {

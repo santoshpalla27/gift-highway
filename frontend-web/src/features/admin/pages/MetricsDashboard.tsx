@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiClient } from '../../../services/apiClient'
+import { STATUS_META } from '../../../constants/status'
 import { useAuthStore } from '../../../store/authStore'
 
 interface UserMetric {
@@ -19,15 +20,16 @@ interface UserMetric {
   cancelled_count: number
 }
 
+interface UserMetricsResponse {
+  users: UserMetric[]
+  summary?: { total_orders: number; in_progress: number; needs_attention: number }
+}
 
 
 
 function getInitials(name: string) {
   return name.split(' ').map(p => p[0]).join('').toUpperCase().slice(0, 2)
 }
-function getActive(u: UserMetric)  { return u.working_count + u.making_count }
-function getPending(u: UserMetric) { return u.new_count + u.waiting_for_client_count }
-
 function getSortValue(u: UserMetric): number {
   return u.total_assigned
 }
@@ -35,7 +37,7 @@ function getSortValue(u: UserMetric): number {
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function SummaryCard({ label, value, sublabel, color }: {
-  label: string; value: number; sublabel: string; color: string
+  label: string; value?: number; sublabel: string; color: string
 }) {
   return (
     <div style={{
@@ -44,7 +46,7 @@ function SummaryCard({ label, value, sublabel, color }: {
       borderRadius: 12, padding: '18px 20px',
     }}>
       <div style={{ fontSize: 30, fontWeight: 800, color, lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>
-        {value.toLocaleString()}
+        {value?.toLocaleString() ?? '—'}
       </div>
       <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)', marginTop: 7 }}>
         {label}
@@ -62,14 +64,14 @@ function SummaryCard({ label, value, sublabel, color }: {
 export function MetricsDashboard() {
   const { user } = useAuthStore()
   const navigate = useNavigate()
-  const [users, setUsers] = useState<UserMetric[]>([])
+  const [metrics, setMetrics] = useState<UserMetricsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
 
   useEffect(() => {
     if (user?.role !== 'admin') { navigate('/'); return }
-    apiClient.get<{ users: UserMetric[] }>('/admin/metrics/users')
-      .then(r => setUsers(r.data.users))
+    apiClient.get<UserMetricsResponse>('/admin/metrics/users')
+      .then(r => setMetrics(r.data))
       .catch(() => {})
       .finally(() => setLoading(false))
   }, [user, navigate])
@@ -80,6 +82,7 @@ export function MetricsDashboard() {
     navigate(`/orders?${params.toString()}`)
   }
 
+  const users = metrics?.users ?? []
   const filtered = users
     .filter(u => {
       if (search && !u.name.toLowerCase().includes(search.toLowerCase()) &&
@@ -87,11 +90,6 @@ export function MetricsDashboard() {
       return true
     })
     .sort((a, b) => getSortValue(b) - getSortValue(a))
-
-  const totalOrders  = users.reduce((s, u) => s + u.total_assigned, 0)
-  const totalActive  = users.reduce((s, u) => s + getActive(u), 0)
-  const totalPending = users.reduce((s, u) => s + getPending(u), 0)
-
 
   return (
     <div style={{ width: '100%', height: '100%', overflowY: 'auto', background: 'var(--bg)' }}>
@@ -118,20 +116,20 @@ export function MetricsDashboard() {
             />
             <SummaryCard
               label="Total Orders"
-              value={totalOrders}
-              sublabel="across all members"
+              value={metrics?.summary?.total_orders}
+              sublabel="unique assigned orders"
               color="var(--accent)"
             />
             <SummaryCard
               label="In Progress"
-              value={totalActive}
+              value={metrics?.summary?.in_progress}
               sublabel="working + making"
               color="#3B82F6"
             />
             <SummaryCard
               label="Needs Attention"
-              value={totalPending}
-              sublabel="new + waiting for client"
+              value={metrics?.summary?.needs_attention}
+              sublabel={`${STATUS_META.yet_to_start.label} + Waiting for Client`}
               color="#F59E0B"
             />
           </div>
@@ -170,7 +168,7 @@ export function MetricsDashboard() {
             {filtered.map(u => {
               const cols = [
                 { label: 'Total',     value: u.total_assigned,           color: 'var(--accent)', status: undefined        },
-                { label: 'New',       value: u.new_count,                color: '#6B7280',       status: 'yet_to_start'       },
+                { label: STATUS_META.yet_to_start.label, value: u.new_count, color: '#6B7280', status: 'yet_to_start' },
                 { label: 'Working',   value: u.working_count,            color: '#3B82F6',       status: 'working'            },
                 { label: 'Waiting',   value: u.waiting_for_client_count, color: '#F59E0B',       status: 'waiting_for_client' },
                 { label: 'Making',    value: u.making_count,             color: '#8B5CF6',       status: 'making'             },

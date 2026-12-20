@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
+import { STATUS_META } from '../../../constants/theme'
 import { apiClient } from '../../../services/apiClient'
 import { useAuthStore } from '../../../store/authStore'
 
@@ -25,22 +26,23 @@ interface UserMetric {
   cancelled_count: number
 }
 
+interface UserMetricsResponse {
+  users: UserMetric[]
+  summary?: { total_orders: number; in_progress: number; needs_attention: number }
+}
 
 
 function getInitials(name: string) {
   return name.split(' ').map(p => p[0]).join('').toUpperCase().slice(0, 2)
 }
-function getActive(u: UserMetric)  { return u.working_count + u.making_count }
-function getPending(u: UserMetric) { return u.new_count + u.waiting_for_client_count }
-
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function StatTile({ label, value, sublabel, color }: {
-  label: string; value: number; sublabel: string; color: string
+  label: string; value?: number; sublabel: string; color: string
 }) {
   return (
     <View style={M.statTile}>
-      <Text style={[M.statValue, { color }]}>{value.toLocaleString()}</Text>
+      <Text style={[M.statValue, { color }]}>{value?.toLocaleString() ?? '—'}</Text>
       <Text style={M.statLabel}>{label}</Text>
       <Text style={M.statSublabel}>{sublabel}</Text>
     </View>
@@ -53,7 +55,7 @@ function StatTile({ label, value, sublabel, color }: {
 export default function AdminMetricsScreen() {
   const insets = useSafeAreaInsets()
   const { user } = useAuthStore()
-  const [users, setUsers] = useState<UserMetric[]>([])
+  const [metrics, setMetrics] = useState<UserMetricsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [search, setSearch] = useState('')
@@ -65,8 +67,8 @@ export default function AdminMetricsScreen() {
 
   const fetchMetrics = () => {
     setLoading(true); setError(false)
-    apiClient.get<{ users: UserMetric[] }>('/admin/metrics/users')
-      .then(r => setUsers(r.data.users))
+    apiClient.get<UserMetricsResponse>('/admin/metrics/users')
+      .then(r => setMetrics(r.data))
       .catch(() => setError(true))
       .finally(() => setLoading(false))
   }
@@ -77,15 +79,12 @@ export default function AdminMetricsScreen() {
     router.push({ pathname: '/(app)/all-orders', params } as any)
   }
 
+  const users = metrics?.users ?? []
   const filtered = users.filter(u => {
     if (search && !u.name.toLowerCase().includes(search.toLowerCase()) &&
         !u.email.toLowerCase().includes(search.toLowerCase())) return false
     return true
   })
-
-  const totalOrders  = users.reduce((s, u) => s + u.total_assigned, 0)
-  const totalActive  = users.reduce((s, u) => s + getActive(u), 0)
-  const totalPending = users.reduce((s, u) => s + getPending(u), 0)
 
   return (
     <View style={[M.screen, { paddingTop: insets.top }]}>
@@ -149,22 +148,22 @@ export default function AdminMetricsScreen() {
             />
             <StatTile
               label="Total Orders"
-              value={totalOrders}
-              sublabel="all members"
+              value={metrics?.summary?.total_orders}
+              sublabel="unique assigned orders"
               color="#6366F1"
             />
           </View>
           <View style={[M.statRow, { marginBottom: 16 }]}>
             <StatTile
               label="In Progress"
-              value={totalActive}
+              value={metrics?.summary?.in_progress}
               sublabel="working + making"
               color="#3B82F6"
             />
             <StatTile
               label="Needs Attention"
-              value={totalPending}
-              sublabel="new + waiting"
+              value={metrics?.summary?.needs_attention}
+              sublabel={`${STATUS_META.yet_to_start.label} + Waiting for Client`}
               color="#F59E0B"
             />
           </View>
@@ -180,7 +179,7 @@ export default function AdminMetricsScreen() {
             filtered.map(u => {
               const cols = [
                 { label: 'Total',     value: u.total_assigned,           color: '#6366F1', status: undefined        },
-                { label: 'New',       value: u.new_count,                color: '#6B7280', status: 'yet_to_start'       },
+                { label: STATUS_META.yet_to_start.label, value: u.new_count, color: '#6B7280', status: 'yet_to_start' },
                 { label: 'Working',   value: u.working_count,            color: '#3B82F6', status: 'working'            },
                 { label: 'Waiting',   value: u.waiting_for_client_count, color: '#F59E0B', status: 'waiting_for_client' },
                 { label: 'Making',    value: u.making_count,             color: '#8B5CF6', status: 'making'             },
