@@ -11,6 +11,9 @@ import { orderService, type TrashOrder } from '../../../services/orderService'
 import { purgeNotificationOrder } from '../../../hooks/useNotifications'
 import { formatRelative, formatDate, datePickerToIST } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
+import { useNetworkStatus } from '../../../hooks/useNetworkStatus'
+import { useBulkOrders } from '../../../hooks/useBulkOrders'
+import { BulkOrderCheckbox, BulkOrderControls, BulkOrderSelectButton } from '../../../components/BulkOrderControls'
 
 // ── Metadata ──────────────────────────────────────────────────────────────────
 
@@ -254,17 +257,19 @@ function DeleteModal({ order, onClose, onConfirm }: {
 
 // ── Order card ────────────────────────────────────────────────────────────────
 
-function TrashCard({ order, busy, isAdmin, onRestore, onDelete }: {
+function TrashCard({ order, busy, isAdmin, onRestore, onDelete, selected }: {
   order: TrashOrder
   busy: boolean
   isAdmin: boolean
   onRestore: () => void
   onDelete: () => void
+  selected?: boolean
 }) {
   const meta = STATUS_META[order.status] ?? STATUS_META.new
   return (
-    <View style={C.card}>
+    <View style={[C.card, selected && { backgroundColor: '#EEF2FF' }]}>
       <View style={C.cardTop}>
+        {selected !== undefined && <BulkOrderCheckbox checked={selected} />}
         <Text style={C.orderId} numberOfLines={1}>#{order.title}</Text>
         <View style={[C.statusBadge, { backgroundColor: meta.bg }]}>
           <View style={[C.statusDot, { backgroundColor: meta.color }]} />
@@ -280,7 +285,7 @@ function TrashCard({ order, busy, isAdmin, onRestore, onDelete }: {
           <Text style={C.metaText}>{formatRelative(order.archived_at)}</Text>
         )}
       </View>
-      {isAdmin && (
+      {isAdmin && selected === undefined && (
         <View style={C.actions}>
           <TouchableOpacity
             style={[C.restoreBtn, busy && { opacity: 0.5 }]}
@@ -335,6 +340,7 @@ export default function TrashScreen() {
   const insets = useSafeAreaInsets()
   const { user } = useAuthStore()
   const isAdmin = user?.role === 'admin'
+  const { isOnline } = useNetworkStatus()
 
   const [orders, setOrders] = useState<TrashOrder[]>([])
   const [total, setTotal] = useState(0)
@@ -344,6 +350,9 @@ export default function TrashScreen() {
   const [deleteTarget, setDeleteTarget] = useState<TrashOrder | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const currentPage = React.useRef(1)
+  const listVersion = React.useRef(0)
+  const fetchingTrash = React.useRef(false)
+  const loadingNextPage = React.useRef(false)
 
   const [search, setSearch] = useState('')
   const [isSearchFocused, setIsSearchFocused] = useState(false)
@@ -370,28 +379,48 @@ export default function TrashScreen() {
   }, [orders, search, filters])
 
   const fetchTrash = useCallback(async () => {
+    const version = ++listVersion.current
+    fetchingTrash.current = true
     setLoading(true)
     try {
       const res = await orderService.listTrash(1, LIMIT)
+      if (version !== listVersion.current) return false
       setOrders(res.orders)
       setTotal(res.total)
       currentPage.current = 1
-    } catch { /* ignore */ }
-    finally { setLoading(false) }
+      return true
+    } catch { return false }
+    finally {
+      if (version === listVersion.current) {
+        fetchingTrash.current = false
+        setLoading(false)
+      }
+    }
   }, [])
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || orders.length >= total) return
+    if (loadingNextPage.current || fetchingTrash.current || loading || orders.length >= total) return
+    loadingNextPage.current = true
+    const version = listVersion.current
     setLoadingMore(true)
     try {
       const nextPage = currentPage.current + 1
       const res = await orderService.listTrash(nextPage, LIMIT)
-      setOrders(prev => [...prev, ...res.orders])
+      if (version !== listVersion.current) return
+      setOrders(prev => [...new Map([...prev, ...res.orders].map(order => [order.id, order])).values()])
       setTotal(res.total)
       currentPage.current = nextPage
     } catch { /* ignore */ }
-    finally { setLoadingMore(false) }
-  }, [loadingMore, orders.length, total])
+    finally {
+      loadingNextPage.current = false
+      setLoadingMore(false)
+    }
+  }, [loading, orders.length, total])
+
+  const bulk = useBulkOrders({
+    action: 'restore', enabled: isAdmin, scope: JSON.stringify([user?.id, search, filters]),
+    online: isOnline, orders: filteredOrders, refresh: fetchTrash,
+  })
 
   useFocusEffect(useCallback(() => { fetchTrash() }, [fetchTrash]))
 
@@ -457,6 +486,7 @@ export default function TrashScreen() {
         <TouchableOpacity onPress={fetchTrash} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={S.refreshBtn}>
           <Ionicons name="refresh-outline" size={20} color="#6B7280" />
         </TouchableOpacity>
+        {isAdmin && <BulkOrderSelectButton bulk={bulk} disabled={loading || !!actionLoading || !!deleteTarget} />}
       </View>
 
       {/* Search bar + filter icon */}
@@ -532,17 +562,29 @@ export default function TrashScreen() {
         <FlatList
           data={filteredOrders}
           keyExtractor={item => item.id}
-          renderItem={({ item }) => (
-            <TrashCard
+          renderItem={({ item }) => {
+            const selected = bulk.selecting ? bulk.checked(item.id) : undefined
+            const card = <TrashCard
               order={item}
               busy={actionLoading === item.id}
               isAdmin={isAdmin}
+              selected={selected}
               onRestore={() => handleRestore(item)}
               onDelete={() => setDeleteTarget(item)}
             />
-          )}
+            return selected === undefined ? card : (
+              <TouchableOpacity
+                accessibilityRole="checkbox"
+                accessibilityLabel={`Order ${item.order_number}, ${item.customer_name}`}
+                accessibilityState={{ checked: selected }}
+                onPress={() => bulk.toggle(item.id)}
+              >
+                {card}
+              </TouchableOpacity>
+            )
+          }}
           contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: insets.bottom + 24 }}
-          onEndReached={() => { if (orders.length < total) loadMore() }}
+          onEndReached={() => { if (!bulk.progress && orders.length < total) loadMore() }}
           onEndReachedThreshold={0.3}
           ListFooterComponent={
             loadingMore ? (
@@ -554,6 +596,7 @@ export default function TrashScreen() {
         />
       )}
 
+      {isAdmin && <BulkOrderControls bulk={bulk} />}
       <FilterSheet
         visible={showFilters}
         filters={filters}

@@ -15,6 +15,8 @@ import { useOrderSocket } from '../../hooks/useOrderSocket'
 import { useNetworkStatus } from '../../hooks/useNetworkStatus'
 import { OfflineBanner } from '../../components/OfflineBanner'
 import { CardSkeleton } from '../../components/CardSkeleton'
+import { BulkOrderCheckbox, BulkOrderControls, BulkOrderSelectButton } from '../../components/BulkOrderControls'
+import { useBulkOrders } from '../../hooks/useBulkOrders'
 import { useNotifications } from '../../hooks/useNotifications'
 
 // ─── Metadata ────────────────────────────────────────────────────────────────
@@ -848,8 +850,8 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
 
 // ─── Order Card ───────────────────────────────────────────────────────────────
 
-function OrderCard({ order, onOpen, unreadCount = 0 }: {
-  order: Order; onOpen: () => void; unreadCount?: number
+function OrderCard({ order, onOpen, unreadCount = 0, selected }: {
+  order: Order; onOpen: () => void; unreadCount?: number; selected?: boolean
 }) {
   const due = formatDueDate(order.due_date)
   const sm = STATUS_META[order.status] ?? STATUS_META.new
@@ -860,15 +862,17 @@ function OrderCard({ order, onOpen, unreadCount = 0 }: {
 
   return (
     <TouchableOpacity
-      style={[C.card, unreadCount > 0 && C.cardUnread]}
+      style={[C.card, unreadCount > 0 && C.cardUnread, selected && { backgroundColor: '#EEF2FF', borderColor: '#818CF8' }]}
       onPress={onOpen}
       activeOpacity={0.6}
-      accessibilityRole="button"
+      accessibilityRole={selected === undefined ? 'button' : 'checkbox'}
+      accessibilityState={selected === undefined ? undefined : { checked: selected }}
       accessibilityLabel={`Order ${order.order_number}, ${order.order_description || order.title}, ${order.customer_name}, ${sm.label}`}
     >
       {/* Top row: Order ID + unread badge (left) | Status (right) */}
       <View style={C.rowTop}>
         <View style={C.orderNumWrap}>
+          {selected !== undefined && <BulkOrderCheckbox checked={selected} />}
           <Text style={C.orderNum} numberOfLines={1}>Order #{order.order_number}</Text>
           {unreadCount > 0 && (
             <View style={C.unreadPill}>
@@ -1007,6 +1011,10 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
   const [userNameMap, setUserNameMap] = useState<Record<string, string>>({})
   const [loadingMore, setLoadingMore] = useState(false)
   const currentPage = useRef(1)
+  const listVersion = useRef(0)
+  const fetchingOrders = useRef(false)
+  const loadingNextPage = useRef(false)
+  const [loadedScope, setLoadedScope] = useState('')
 
   // Eagerly resolve user names when assignee filter is set (e.g. arriving from admin metrics)
   useEffect(() => {
@@ -1022,6 +1030,9 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
   }, [filters.assigneeIds])
 
   const today = localDateStr(0)
+  const listScope = JSON.stringify([user?.id, myOrdersOnly, search, filters])
+  const latestScope = useRef(listScope)
+  latestScope.current = listScope
 
   const queryParams = useMemo(() => ({
     search: search || undefined,
@@ -1035,58 +1046,85 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
   }), [search, filters, myOrdersOnly, user, today])
 
   const fetchOrders = useCallback(async (isRefresh = false) => {
+    const version = ++listVersion.current
+    fetchingOrders.current = true
     if (!isRefresh) setLoading(true)
-    currentPage.current = 1
     try {
       const data = await orderService.listOrders({ ...queryParams, page: 1, limit: 50 })
+      if (version !== listVersion.current || listScope !== latestScope.current) return false
+      currentPage.current = 1
       setOrders(data.orders)
       setTotal(data.total)
+      setLoadedScope(listScope)
+      return true
     } catch {
-      // silently fail
+      return false
     } finally {
-      setLoading(false); setRefreshing(false)
+      if (version === listVersion.current) {
+        fetchingOrders.current = false
+        setLoading(false); setRefreshing(false)
+      }
     }
-  }, [queryParams])
+  }, [listScope, queryParams])
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || filters.unreadOnly) return
+    if (loadingNextPage.current || fetchingOrders.current || loading || refreshing || listScope !== loadedScope || filters.unreadOnly) return
+    loadingNextPage.current = true
+    const version = listVersion.current
     setLoadingMore(true)
     const nextPage = currentPage.current + 1
     try {
       const data = await orderService.listOrders({ ...queryParams, page: nextPage, limit: 50 })
-      setOrders(prev => [...prev, ...data.orders])
+      if (version !== listVersion.current || listScope !== latestScope.current) return
+      setOrders(prev => [...new Map([...prev, ...data.orders].map(order => [order.id, order])).values()])
       setTotal(data.total)
       currentPage.current = nextPage
     } catch {
       // silently fail
     } finally {
+      loadingNextPage.current = false
       setLoadingMore(false)
     }
-  }, [loadingMore, queryParams, filters.unreadOnly])
+  }, [loading, refreshing, listScope, loadedScope, queryParams, filters.unreadOnly])
 
   const displayedOrders = useMemo(
     () => filters.unreadOnly ? orders.filter(o => (unreadByOrder.get(o.id) ?? 0) > 0) : orders,
     [orders, filters.unreadOnly, unreadByOrder],
   )
+  const isAdmin = user?.role === 'admin'
+  const bulk = useBulkOrders({
+    action: 'archive', enabled: isAdmin, scope: listScope, online: isOnline,
+    orders: loadedScope === listScope ? displayedOrders : [],
+    refresh: () => fetchOrders(true),
+  })
 
   useEffect(() => {
     const t = setTimeout(() => fetchOrders(false), search ? 300 : 0)
     return () => clearTimeout(t)
   }, [fetchOrders, search])
 
-  const { socketStatus } = useOrderSocket(() => fetchOrders(true))
+  const bulkBusy = !!bulk.progress
+  const refreshPassively = useCallback(() => {
+    if (!bulk.selecting && !bulkBusy) void fetchOrders(true)
+  }, [bulk.selecting, bulkBusy, fetchOrders])
+  const socketRefreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const { socketStatus } = useOrderSocket(useCallback(() => {
+    clearTimeout(socketRefreshTimer.current)
+    socketRefreshTimer.current = setTimeout(refreshPassively, 750)
+  }, [refreshPassively]))
+  useEffect(() => () => clearTimeout(socketRefreshTimer.current), [refreshPassively])
 
   useEffect(() => {
-    const interval = setInterval(() => fetchOrders(true), 60_000)
+    const interval = setInterval(refreshPassively, 60_000)
     return () => clearInterval(interval)
-  }, [fetchOrders])
+  }, [refreshPassively])
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') fetchOrders(true)
+      if (nextState === 'active') refreshPassively()
     })
     return () => sub.remove()
-  }, [fetchOrders])
+  }, [refreshPassively])
 
   const onRefresh = () => { setRefreshing(true); fetchOrders(true) }
 
@@ -1153,7 +1191,7 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
       </View>
 
       <View style={S.countBar}>
-        <View>
+        <View style={{ flexShrink: 1 }}>
           <Text style={S.screenTitle}>{myOrdersOnly ? 'My Orders' : 'All Orders'}</Text>
           <Text style={S.countText}>
             {loading
@@ -1166,48 +1204,59 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
             }
           </Text>
         </View>
-        {hasAnyFilter && (
-          <TouchableOpacity onPress={() => { setFilters(emptyFilters); setSearch('') }}>
-            <Text style={S.clearAllText}>Clear all</Text>
-          </TouchableOpacity>
-        )}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          {hasAnyFilter && (
+            <TouchableOpacity onPress={() => { setFilters(emptyFilters); setSearch('') }}>
+              <Text style={S.clearAllText}>Clear all</Text>
+            </TouchableOpacity>
+          )}
+          {isAdmin && <BulkOrderSelectButton bulk={bulk} disabled={loading || refreshing} />}
+        </View>
       </View>
 
       {/* List */}
-      {loading && orders.length === 0 ? (
-        <CardSkeleton count={6} />
-      ) : displayedOrders.length === 0 ? (
-        <ScrollView contentContainerStyle={S.centerList} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0F172A" />}>
-          <View style={S.emptyIconWrap}><Ionicons name="albums-outline" size={32} color="#94A3B8" /></View>
-          <Text style={S.emptyTitle}>No orders found</Text>
-          <Text style={S.emptySub}>{hasAnyFilter ? 'Try adjusting your filters.' : 'Create your first operation to get started.'}</Text>
-          {!hasAnyFilter && user?.role === 'admin' && (
-            <TouchableOpacity style={S.emptyBtn} onPress={() => { setEditOrder(null); setShowCreate(true) }}>
-              <Text style={S.emptyBtnText}>Create Order</Text>
-            </TouchableOpacity>
-          )}
-        </ScrollView>
-      ) : (
-        <FlatList
-          data={displayedOrders}
-          keyExtractor={o => o.id}
-          renderItem={({ item: o }) => (
-            <OrderCard order={o} onOpen={() => router.push(`/order/${o.id}`)} unreadCount={unreadByOrder.get(o.id) ?? 0} />
-          )}
-          style={S.list}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 16, 40), padding: 12, backgroundColor: '#F5F6FA' }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0F172A" />}
-          onEndReached={() => { if (orders.length < total) loadMore() }}
-          onEndReachedThreshold={0.3}
-          ListFooterComponent={loadingMore ? <ActivityIndicator style={{ margin: 16 }} color="#6366F1" /> : null}
-        />
-      )}
+      <View style={{ flex: 1 }}>
+        {loading && orders.length === 0 ? (
+          <CardSkeleton count={6} />
+        ) : displayedOrders.length === 0 ? (
+          <ScrollView contentContainerStyle={S.centerList} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0F172A" />}>
+            <View style={S.emptyIconWrap}><Ionicons name="albums-outline" size={32} color="#94A3B8" /></View>
+            <Text style={S.emptyTitle}>No orders found</Text>
+            <Text style={S.emptySub}>{hasAnyFilter ? 'Try adjusting your filters.' : 'Create your first operation to get started.'}</Text>
+            {!hasAnyFilter && user?.role === 'admin' && (
+              <TouchableOpacity style={S.emptyBtn} onPress={() => { setEditOrder(null); setShowCreate(true) }}>
+                <Text style={S.emptyBtnText}>Create Order</Text>
+              </TouchableOpacity>
+            )}
+          </ScrollView>
+        ) : (
+          <FlatList
+            data={displayedOrders}
+            keyExtractor={o => o.id}
+            renderItem={({ item: o }) => (
+              <OrderCard
+                order={o}
+                selected={bulk.selecting ? bulk.checked(o.id) : undefined}
+                onOpen={() => bulk.selecting ? bulk.toggle(o.id) : router.push(`/order/${o.id}`)}
+                unreadCount={unreadByOrder.get(o.id) ?? 0}
+              />
+            )}
+            style={S.list}
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 16, 40), padding: 12, backgroundColor: '#F5F6FA' }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0F172A" />}
+            onEndReached={() => { if (!bulk.progress && orders.length < total) loadMore() }}
+            onEndReachedThreshold={0.3}
+            ListFooterComponent={loadingMore ? <ActivityIndicator style={{ margin: 16 }} color="#6366F1" /> : null}
+          />
+        )}
 
-      {user?.role === 'admin' && (
-        <TouchableOpacity style={S.fab} onPress={() => { setEditOrder(null); setShowCreate(true) }}>
-          <Ionicons name="add" size={28} color="#FFFFFF" />
-        </TouchableOpacity>
-      )}
+        {isAdmin && !bulk.selecting && (
+          <TouchableOpacity style={S.fab} onPress={() => { setEditOrder(null); setShowCreate(true) }}>
+            <Ionicons name="add" size={28} color="#FFFFFF" />
+          </TouchableOpacity>
+        )}
+      </View>
+      {isAdmin && <BulkOrderControls bulk={bulk} />}
 
       <FilterSheet
         visible={showFilters}

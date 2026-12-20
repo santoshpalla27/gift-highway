@@ -1,5 +1,12 @@
 import { apiClient } from './apiClient'
 
+export type MobileBulkOrderAction = 'archive' | 'restore'
+
+export interface OrderBatchResponse {
+  reference?: string
+  results: { id: string; status: 'succeeded' | 'skipped' | 'failed'; reason?: string }[]
+}
+
 export interface Order {
   id: string
   order_number: number
@@ -138,6 +145,11 @@ export const orderService = {
 
   restoreOrder: async (id: string): Promise<void> => {
     await apiClient.post(`/orders/${id}/restore`)
+  },
+
+  bulkChangeOrders: async (action: MobileBulkOrderAction, ids: string[]): Promise<OrderBatchResponse> => {
+    const { data } = await apiClient.post<OrderBatchResponse>(`/orders/bulk/${action}`, { ids }, { timeout: 15_000 })
+    return data
   },
 
   permanentDelete: async (id: string): Promise<void> => {
