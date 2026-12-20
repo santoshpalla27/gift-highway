@@ -418,7 +418,7 @@ export default function TrashScreen() {
   }, [loading, orders.length, total])
 
   const bulk = useBulkOrders({
-    action: 'restore', enabled: isAdmin, scope: JSON.stringify([user?.id, search, filters]),
+    actions: ['restore', 'permanent-delete'], enabled: isAdmin, scope: JSON.stringify([user?.id, search, filters]),
     online: isOnline, orders: filteredOrders, refresh: fetchTrash,
   })
 

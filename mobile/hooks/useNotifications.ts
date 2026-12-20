@@ -45,7 +45,12 @@ function persistRecentlyRead() {
 }
 
 export function purgeNotificationOrder(orderId: string) {
-  recentlyRead.delete(orderId)
+  purgeNotificationOrders([orderId])
+}
+
+export function purgeNotificationOrders(orderIds: readonly string[]) {
+  if (!orderIds.length) return
+  for (const id of orderIds) recentlyRead.delete(id)
   persistRecentlyRead()
 }
 

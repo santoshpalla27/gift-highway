@@ -1093,7 +1093,7 @@ export default function AllOrdersScreen({ myOrdersOnly = false }: { myOrdersOnly
   )
   const isAdmin = user?.role === 'admin'
   const bulk = useBulkOrders({
-    action: 'archive', enabled: isAdmin, scope: listScope, online: isOnline,
+    actions: ['archive'], enabled: isAdmin, scope: listScope, online: isOnline,
     orders: loadedScope === listScope ? displayedOrders : [],
     refresh: () => fetchOrders(true),
   })

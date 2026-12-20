@@ -1,6 +1,6 @@
 import { apiClient } from './apiClient'
 
-export type MobileBulkOrderAction = 'archive' | 'restore'
+export type MobileBulkOrderAction = 'archive' | 'restore' | 'permanent-delete'
 
 export interface OrderBatchResponse {
   reference?: string

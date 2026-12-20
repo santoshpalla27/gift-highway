@@ -16,6 +16,11 @@ const COPY = {
     description: 'The selected orders will return to the active lists with their existing status and assignments.',
     progress: 'Restoring orders', color: '#047857', tint: '#ECFDF5',
   },
+  'permanent-delete': {
+    button: 'Delete permanently', title: (count: number) => `Permanently delete ${count} ${count === 1 ? 'order' : 'orders'}?`,
+    description: 'The selected orders and their attachments will be permanently removed from the app. This action cannot be undone.',
+    progress: 'Permanently deleting orders', color: '#B91C1C', tint: '#FEF2F2',
+  },
 }
 
 export function BulkOrderSelectButton({ bulk, disabled }: { bulk: BulkOrders; disabled?: boolean }) {
@@ -24,7 +29,7 @@ export function BulkOrderSelectButton({ bulk, disabled }: { bulk: BulkOrders; di
   return (
     <TouchableOpacity
       accessibilityRole="button"
-      accessibilityLabel={bulk.action === 'restore' ? 'Select orders to restore' : 'Select orders to move to Trash'}
+      accessibilityLabel={bulk.actions.includes('restore') ? 'Select orders in Trash' : 'Select orders to move to Trash'}
       disabled={unavailable}
       onPress={() => { Keyboard.dismiss(); bulk.start() }}
       style={[S.select, unavailable && S.disabled]}
@@ -45,7 +50,7 @@ export function BulkOrderCheckbox({ checked }: { checked: boolean }) {
 
 export function BulkOrderControls({ bulk }: { bulk: BulkOrders }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const copy = COPY[bulk.action]
+  const copy = bulk.reviewAction && COPY[bulk.reviewAction]
   const progress = bulk.progress
   const confirmDisabled = !bulk.count || !bulk.online || bulk.result?.needsRefresh
   const percent = progress ? Math.floor(progress.processed * 100 / progress.total) : 0
@@ -106,17 +111,20 @@ export function BulkOrderControls({ bulk }: { bulk: BulkOrders }) {
                 <TouchableOpacity accessibilityRole="button" disabled={!!progress} onPress={bulk.cancel} style={S.cancel}>
                   <Text style={S.cancelText}>Cancel</Text>
                 </TouchableOpacity>
-                <TouchableOpacity accessibilityRole="button" disabled={!!confirmDisabled || !!progress} onPress={bulk.review}
-                  style={[S.primary, { backgroundColor: copy.color }, (confirmDisabled || progress) && S.disabled]}>
-                  <Text style={S.primaryText}>{copy.button}</Text>
-                </TouchableOpacity>
+                {bulk.actions.map(action => (
+                  <TouchableOpacity key={action} accessibilityRole="button" disabled={!!confirmDisabled || !!progress}
+                    onPress={() => bulk.review(action)}
+                    style={[S.primary, { backgroundColor: COPY[action].color }, (confirmDisabled || progress) && S.disabled]}>
+                    <Text style={S.primaryText}>{COPY[action].button}</Text>
+                  </TouchableOpacity>
+                ))}
               </View>
               {!bulk.online && <Text style={S.offline}>Reconnect to make changes.</Text>}
             </>
           )}
         </View>
       )}
-      {bulk.reviewOpen && (
+      {copy && (
         <Modal visible transparent animationType="fade" onRequestClose={bulk.closeReview}>
           <View style={S.backdrop}>
             <View accessibilityViewIsModal style={S.dialog}>
