@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/company/app/backend/internal/realtime"
+	"github.com/company/app/backend/internal/repositories"
 	"github.com/company/app/backend/internal/services"
 	"github.com/company/app/backend/internal/utils"
 	"github.com/gin-gonic/gin"
@@ -161,6 +162,10 @@ func (h *PortalHandler) GetAttachmentUploadURL(c *gin.Context) {
 	}
 	resp, err := h.svc.GetUploadURL(c.Request.Context(), portal.OrderID, req.FileName)
 	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
+			return
+		}
 		if errors.Is(err, services.ErrStorageNotConfigured) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage not configured"})
 			return
@@ -232,15 +237,19 @@ func (h *PortalHandler) ConfirmAttachment(c *gin.Context) {
 	}
 	att, err := h.svc.ConfirmAttachment(c.Request.Context(), portal, req.S3Key, req.FileName, req.FileType, req.FileSize)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidFileKey) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save attachment"})
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{
-		"id":        att.ID,
-		"file_name": att.FileName,
-		"file_type": att.FileType,
-		"file_size": att.FileSize,
-		"view_url":  att.ViewURL,
+		"id":         att.ID,
+		"file_name":  att.FileName,
+		"file_type":  att.FileType,
+		"file_size":  att.FileSize,
+		"view_url":   att.ViewURL,
 		"created_at": att.CreatedAt.Format(time.RFC3339),
 	})
 }
@@ -449,6 +458,10 @@ func (h *PortalHandler) StaffGetUploadURL(c *gin.Context) {
 	}
 	resp, err := h.svc.GetUploadURL(c.Request.Context(), orderID, req.FileName)
 	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
+			return
+		}
 		if errors.Is(err, services.ErrStorageNotConfigured) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage not configured"})
 			return
@@ -479,6 +492,10 @@ func (h *PortalHandler) StaffConfirmAttachment(c *gin.Context) {
 
 	att, err := h.svc.SaveAttachment(c.Request.Context(), orderID, req.S3Key, req.FileName, req.FileType, req.FileSize)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidFileKey) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save attachment"})
 		return
 	}

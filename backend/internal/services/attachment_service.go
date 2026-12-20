@@ -21,6 +21,7 @@ import (
 var (
 	ErrFileTooLarge    = errors.New("file exceeds 100 MB limit")
 	ErrInvalidMIMEType = errors.New("file type not allowed")
+	ErrInvalidFileKey  = errors.New("file does not belong to this order")
 	ErrForbidden       = errors.New("forbidden")
 )
 
@@ -54,11 +55,12 @@ const maxFileSizeBytes = 100 * 1024 * 1024 // 100 MB
 type AttachmentService struct {
 	repo      *repositories.AttachmentRepository
 	eventRepo *repositories.EventRepository
+	orderRepo *repositories.OrderRepository
 	cfg       *config.Config
 }
 
-func NewAttachmentService(repo *repositories.AttachmentRepository, eventRepo *repositories.EventRepository, cfg *config.Config) *AttachmentService {
-	return &AttachmentService{repo: repo, eventRepo: eventRepo, cfg: cfg}
+func NewAttachmentService(repo *repositories.AttachmentRepository, eventRepo *repositories.EventRepository, orderRepo *repositories.OrderRepository, cfg *config.Config) *AttachmentService {
+	return &AttachmentService{repo: repo, eventRepo: eventRepo, orderRepo: orderRepo, cfg: cfg}
 }
 
 type UploadURLRequest struct {
@@ -121,13 +123,18 @@ func (s *AttachmentService) GetUploadURL(ctx context.Context, orderID string, re
 		return nil, ErrInvalidMIMEType
 	}
 
-	safe := sanitizeFilename(req.FileName)
-	fileKey := fmt.Sprintf("orders/%s/%s-%s", orderID, uuid.New().String(), safe)
-
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	client, err := s.newR2Client(ctx)
 	if err != nil {
 		return nil, err
 	}
+	orderID, err = s.orderRepo.AttachmentOrderID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	safe := sanitizeFilename(req.FileName)
+	fileKey := fmt.Sprintf("orders/%s/%s-%s", orderID, uuid.New().String(), safe)
 	presignClient := s3.NewPresignClient(client)
 
 	putReq, err := presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
@@ -176,7 +183,6 @@ func (s *AttachmentService) GetSignedURL(ctx context.Context, fileKey string) (s
 	return req.URL, nil
 }
 
-
 // GetDownloadURL generates a short-lived presigned GET URL with Content-Disposition: attachment
 // so the browser triggers a direct download without any fetch/blob tricks.
 func (s *AttachmentService) GetDownloadURL(ctx context.Context, fileKey, fileName string) (string, error) {
@@ -197,6 +203,9 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, fileKey, fileNam
 }
 
 func (s *AttachmentService) ConfirmUpload(ctx context.Context, orderID, userID string, req ConfirmUploadRequest) (*models.OrderAttachment, *models.OrderEvent, error) {
+	if !isOrderFileKey("orders", orderID, req.FileKey) {
+		return nil, nil, ErrInvalidFileKey
+	}
 	// Create the timeline event first so we can link its ID
 	ev, err := s.eventRepo.Create(ctx, orderID, &userID, models.EvtAttachmentAdded, map[string]interface{}{
 		"file_name":  req.FileName,
@@ -224,6 +233,15 @@ func (s *AttachmentService) ConfirmUpload(ctx context.Context, orderID, userID s
 		return nil, nil, err
 	}
 	return att, ev, nil
+}
+
+func isOrderFileKey(folder, orderID, key string) bool {
+	id, err := uuid.Parse(orderID)
+	if err != nil {
+		return false
+	}
+	name, matches := strings.CutPrefix(key, folder+"/"+id.String()+"/")
+	return matches && name != "" && !strings.Contains(name, "/")
 }
 
 func (s *AttachmentService) ListAttachments(ctx context.Context, orderID string) ([]*models.OrderAttachment, error) {
@@ -273,4 +291,3 @@ func (s *AttachmentService) DeleteAttachment(ctx context.Context, attachmentID, 
 
 	return att, nil
 }
-

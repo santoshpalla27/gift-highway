@@ -13,11 +13,25 @@ and preserves the master CSV. If a previously exported master disappears,
 restore a known-good backup and requeue the events needed to bring it up to date.
 The Audit screen shows the number of changes waiting for the CSV export.
 
-The **Order activity by action date** export reads the event log directly.
+The **Order activity by action date** export combines the event log for live
+orders with the R2 activity CSV for permanently deleted orders.
 Choose it to find actions in a date range, even when the order was created
 earlier. Activity starts when migration 000023 is applied. The existing CSV
 continues to hold older snapshots. Historical events that were never recorded
 cannot be reconstructed from those snapshots.
+
+After permanent deletion, a background worker verifies the final row in
+`audit/orders_all.csv` and saves and verifies the existing activity metadata
+in `audit/orders_activity.csv`. It then removes the deleted order's audit
+snapshots and events from PostgreSQL. If storage is unavailable or verification
+fails, the database rows are retained for retry. Activity reports and scheduled
+emails continue to include archived CSV events.
+
+Permanent deletion queues file cleanup in the same database transaction as
+order removal. A worker retries both order and portal upload prefixes and
+checks them again after outstanding upload URLs expire. Migration 000024 also
+queues cleanup for earlier deleted orders still present in the audit event log.
+Database backups and copies of audit CSVs follow their own retention policies.
 
 Scheduled emails summarize activity after the period ends at 12:05 AM IST.
 The daily report covers the previous day and the monthly report covers the

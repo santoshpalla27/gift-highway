@@ -354,13 +354,12 @@ func (r *OrderRepository) ListTrash(ctx context.Context, limit, offset int) ([]*
 	return orders, total, err
 }
 
-// PermanentDelete deletes an archived order and all related data from the database.
-// All child tables have ON DELETE CASCADE so deleting the order handles everything.
-// R2 keys are returned for storage cleanup.
-func (r *OrderRepository) PermanentDelete(ctx context.Context, id, actorID string) ([]string, error) {
+// PermanentDelete commits the final audit snapshot and durable file cleanup
+// request together with the removal of the archived order and its child rows.
+func (r *OrderRepository) PermanentDelete(ctx context.Context, id, actorID string) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
 
@@ -369,35 +368,38 @@ func (r *OrderRepository) PermanentDelete(ctx context.Context, id, actorID strin
 	if err := tx.GetContext(ctx, &orderNumber, `
 		SELECT order_number FROM orders WHERE id=$1 AND is_archived=true FOR UPDATE
 	`, id); err != nil {
-		return nil, err
-	}
-
-	var r2Keys []string
-	if err := tx.SelectContext(ctx, &r2Keys, `
-		SELECT file_key FROM order_attachments WHERE order_id=$1
-		UNION ALL
-		SELECT s3_key FROM portal_attachments WHERE order_id=$1
-	`, id); err != nil {
-		return nil, err
+		return err
 	}
 
 	order, err := loadOrderSnapshot(ctx, tx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := recordOrderAudit(ctx, tx, order, actorID, "deleted"); err != nil {
-		return nil, err
+		return err
 	}
 	if err := tx.GetContext(ctx, &orderNumber, `
 		DELETE FROM orders WHERE id=$1 AND is_archived=true RETURNING order_number
 	`, id); err != nil {
-		return nil, err
+		return err
 	}
+	// Sweep again after outstanding presigned upload URLs have expired.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO order_file_cleanup (order_id, sweep_after)
+		VALUES ($1, clock_timestamp() + interval '20 minutes')
+	`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
-	if err := tx.Commit(); err != nil {
-		return nil, err
+func (r *OrderRepository) AttachmentOrderID(ctx context.Context, id string) (string, error) {
+	var orderID string
+	err := r.db.GetContext(ctx, &orderID, "SELECT id FROM orders WHERE id = $1", id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
 	}
-	return r2Keys, nil
+	return orderID, err
 }
 
 // nullableStr converts an empty string to nil for nullable DB columns.

@@ -95,7 +95,7 @@ func (s *AuditService) Status(ctx context.Context) AuditStatus {
 	if !st.StorageConfigured {
 		return st
 	}
-	client, err := s.newR2Client(ctx)
+	client, err := newR2StorageClient(ctx, s.cfg)
 	if err == nil {
 		var object auditObject
 		object, err = s.readAuditObject(ctx, client)
@@ -112,7 +112,7 @@ func (s *AuditService) Status(ctx context.Context) AuditStatus {
 	}
 	if isMissingAuditObject(err) {
 		var previouslyExported bool
-		if err := s.db.GetContext(ctx, &previouslyExported, "SELECT EXISTS (SELECT 1 FROM order_audit_events WHERE exported_at IS NOT NULL)"); err == nil && previouslyExported {
+		if err := s.db.GetContext(ctx, &previouslyExported, "SELECT snapshot_exported FROM audit_storage_state WHERE id = 1"); err == nil && previouslyExported {
 			st.StorageError = "The previously exported CSV is missing. Restore a backup to resume CSV exports."
 		}
 	} else {
@@ -122,16 +122,16 @@ func (s *AuditService) Status(ctx context.Context) AuditStatus {
 	return st
 }
 
-func (s *AuditService) newR2Client(ctx context.Context) (*s3.Client, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx,
-		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(s.cfg.R2AccessKey, s.cfg.R2SecretKey, "")),
+func newR2StorageClient(ctx context.Context, cfg *config.Config) (*s3.Client, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(cfg.R2AccessKey, cfg.R2SecretKey, "")),
 		awsconfig.WithRegion("auto"),
 	)
 	if err != nil {
 		return nil, err
 	}
-	return s3.NewFromConfig(cfg, func(o *s3.Options) {
-		o.BaseEndpoint = aws.String(fmt.Sprintf("https://%s.r2.cloudflarestorage.com", s.cfg.R2AccountID))
+	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.R2AccountID))
 		o.UsePathStyle = true
 	}), nil
 }
@@ -149,11 +149,15 @@ func isMissingAuditObject(err error) bool {
 }
 
 func readAuditRecords(data []byte) ([][]string, error) {
+	return readAuditCSV(data, csvHeader)
+}
+
+func readAuditCSV(data []byte, expectedHeader []string) ([][]string, error) {
 	records, err := csv.NewReader(bytes.NewReader(data)).ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("invalid audit CSV: %w", err)
 	}
-	if len(records) == 0 || !slices.Equal(records[0], csvHeader) {
+	if len(records) == 0 || !slices.Equal(records[0], expectedHeader) {
 		return nil, errors.New("audit CSV header does not match the current schema")
 	}
 	return records, nil
@@ -168,8 +172,12 @@ func encodeAuditCSV(records [][]string) ([]byte, error) {
 }
 
 func (s *AuditService) readAuditObject(ctx context.Context, client *s3.Client) (auditObject, error) {
+	return s.readAuditCSVObject(ctx, client, auditCSVKey, csvHeader)
+}
+
+func (s *AuditService) readAuditCSVObject(ctx context.Context, client *s3.Client, key string, header []string) (auditObject, error) {
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(s.cfg.AuditR2Bucket), Key: aws.String(auditCSVKey),
+		Bucket: aws.String(s.cfg.AuditR2Bucket), Key: aws.String(key),
 	})
 	if err != nil {
 		return auditObject{}, err
@@ -182,7 +190,7 @@ func (s *AuditService) readAuditObject(ctx context.Context, client *s3.Client) (
 	if out.ContentLength != nil && *out.ContentLength != int64(len(data)) {
 		return auditObject{}, io.ErrUnexpectedEOF
 	}
-	records, err := readAuditRecords(data)
+	records, err := readAuditCSV(data, header)
 	if err != nil {
 		return auditObject{}, err
 	}
@@ -199,37 +207,45 @@ func (s *AuditService) exportSnapshot(ctx context.Context, client *s3.Client, ev
 		object.records = [][]string{csvHeader}
 	case err != nil:
 		return err
-	case aws.ToString(object.etag) == "":
-		return errors.New("audit CSV storage did not return an ETag")
 	}
 	rows, err := s.applyAuditEvents(object.records, events)
 	if err != nil {
 		return err
 	}
 	data, err := encodeAuditCSV(rows)
-	if err != nil || bytes.Equal(object.data, data) {
+	if err != nil {
 		return err
 	}
+	return s.writeAuditCSVObject(ctx, client, auditCSVKey, "orders", object, data)
+}
+
+func (s *AuditService) writeAuditCSVObject(ctx context.Context, client *s3.Client, key, backupName string, previous auditObject, data []byte) error {
+	if bytes.Equal(previous.data, data) {
+		return nil
+	}
 	input := &s3.PutObjectInput{
-		Bucket: aws.String(s.cfg.AuditR2Bucket), Key: aws.String(auditCSVKey),
+		Bucket: aws.String(s.cfg.AuditR2Bucket), Key: aws.String(key),
 		Body: bytes.NewReader(data), ContentType: aws.String("text/csv"),
 	}
-	if object.etag == nil {
+	if len(previous.data) == 0 {
 		input.IfNoneMatch = aws.String("*")
 	} else {
 		// Preserve the first version seen each day before replacing the master.
-		backupKey := "audit/backups/orders_" + time.Now().In(ist).Format(auditDateLayout) + ".csv"
+		if aws.ToString(previous.etag) == "" {
+			return errors.New("audit CSV storage did not return an ETag")
+		}
+		backupKey := "audit/backups/" + backupName + "_" + time.Now().In(ist).Format(auditDateLayout) + ".csv"
 		_, err := client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket: input.Bucket, Key: aws.String(backupKey), IfNoneMatch: aws.String("*"),
-			Body: bytes.NewReader(object.data), ContentType: input.ContentType,
+			Body: bytes.NewReader(previous.data), ContentType: input.ContentType,
 		})
 		var apiErr smithy.APIError
 		if err != nil && !(errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed") {
 			return fmt.Errorf("preserve audit CSV backup: %w", err)
 		}
-		input.IfMatch = object.etag
+		input.IfMatch = previous.etag
 	}
-	_, err = client.PutObject(ctx, input)
+	_, err := client.PutObject(ctx, input)
 	return err
 }
 
@@ -279,7 +295,7 @@ func (s *AuditService) GetCSVBytesFiltered(ctx context.Context, basis, name, fro
 func (s *AuditService) auditReportRows(ctx context.Context, basis string, period auditRange) ([][]string, string, error) {
 	switch basis {
 	case "activity":
-		rows, err := activityRows(ctx, s.db, period)
+		rows, err := s.activityRows(ctx, s.db, period)
 		return rows, "order_activity_" + period.label + ".csv", err
 	case "created":
 		rows, err := s.orderRows(ctx, period)
@@ -302,7 +318,7 @@ func (s *AuditService) orderRows(ctx context.Context, period auditRange) ([][]st
 	if !s.enabled() {
 		return nil, errors.New("audit storage is not configured")
 	}
-	client, err := s.newR2Client(ctx)
+	client, err := newR2StorageClient(ctx, s.cfg)
 	if err != nil {
 		return nil, errors.New("audit storage is unavailable")
 	}
@@ -351,7 +367,7 @@ func (s *AuditService) TestWrite(ctx context.Context) error {
 	if !s.enabled() {
 		return errors.New("audit storage is not configured")
 	}
-	client, err := s.newR2Client(ctx)
+	client, err := newR2StorageClient(ctx, s.cfg)
 	if err != nil {
 		return errors.New("audit storage is unavailable")
 	}

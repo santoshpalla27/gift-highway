@@ -190,13 +190,18 @@ func (s *PortalService) GetUploadURL(ctx context.Context, orderID, fileName stri
 		mime = "application/octet-stream"
 	}
 
-	safe := sanitizeFilename(fileName)
-	fileKey := fmt.Sprintf("portal/%s/%s-%s", orderID, uuid.New().String(), safe)
-
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	client, err := s.newR2Client(ctx)
 	if err != nil {
 		return nil, err
 	}
+	orderID, err = s.orderRepo.AttachmentOrderID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	safe := sanitizeFilename(fileName)
+	fileKey := fmt.Sprintf("portal/%s/%s-%s", orderID, uuid.New().String(), safe)
 	presignClient := s3.NewPresignClient(client)
 	putReq, err := presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(s.cfg.R2Bucket),
@@ -219,6 +224,9 @@ type PortalAttachmentWithURL struct {
 }
 
 func (s *PortalService) ConfirmAttachment(ctx context.Context, portal *models.CustomerPortal, s3Key, fileName, fileType string, fileSize int64) (*PortalAttachmentWithURL, error) {
+	if !isOrderFileKey("portal", portal.OrderID, s3Key) {
+		return nil, ErrInvalidFileKey
+	}
 	viewURL, _ := s.getViewURL(ctx, s3Key)
 	att, err := s.repo.CreateAttachment(ctx, &models.PortalAttachment{
 		OrderID:  portal.OrderID,
@@ -246,6 +254,9 @@ func (s *PortalService) ConfirmAttachment(ctx context.Context, portal *models.Cu
 }
 
 func (s *PortalService) SaveAttachment(ctx context.Context, orderID, s3Key, fileName, fileType string, fileSize int64) (*PortalAttachmentWithURL, error) {
+	if !isOrderFileKey("portal", orderID, s3Key) {
+		return nil, ErrInvalidFileKey
+	}
 	viewURL, _ := s.getViewURL(ctx, s3Key)
 	att, err := s.repo.CreateAttachment(ctx, &models.PortalAttachment{
 		OrderID:  orderID,

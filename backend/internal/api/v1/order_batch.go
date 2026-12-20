@@ -38,18 +38,14 @@ func (h *OrderHandler) BulkRestore(c *gin.Context) {
 }
 
 func (h *OrderHandler) BulkPermanentDelete(c *gin.Context) {
-	var storageKeys []string
 	uid := c.GetString("user_id")
 	runOrderBatch(c, func(ctx context.Context, id string) error {
-		keys, err := h.orderService.DeleteArchivedOrder(ctx, id, uid)
-		if err != nil {
+		if err := h.orderService.PermanentDeleteOrder(ctx, id, uid); err != nil {
 			return err
 		}
-		storageKeys = append(storageKeys, keys...)
 		h.broadcastPermanentDelete(id)
 		return nil
 	})
-	h.orderService.ScheduleDeletedOrderFileCleanup(storageKeys)
 }
 
 func runOrderBatch(c *gin.Context, apply func(context.Context, string) error) {

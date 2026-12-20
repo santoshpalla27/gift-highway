@@ -244,7 +244,7 @@ func (s *AuditService) sendScheduledReport(kind string) error {
 	if time.Now().Before(to.Add(reportDelay)) {
 		return nil
 	}
-	records, err := activityRows(ctx, tx, auditRange{from: from, to: to})
+	records, err := s.activityRows(ctx, tx, auditRange{from: from, to: to})
 	if err != nil {
 		return err
 	}

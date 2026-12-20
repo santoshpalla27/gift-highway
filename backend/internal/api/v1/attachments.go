@@ -35,6 +35,8 @@ func (h *AttachmentHandler) GetUploadURL(c *gin.Context) {
 	resp, err := h.svc.GetUploadURL(c.Request.Context(), orderID, req)
 	if err != nil {
 		switch {
+		case errors.Is(err, repositories.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
 		case errors.Is(err, services.ErrFileTooLarge):
 			c.JSON(http.StatusBadRequest, gin.H{"error": "file exceeds 100 MB limit"})
 		case errors.Is(err, services.ErrInvalidMIMEType):
@@ -62,6 +64,10 @@ func (h *AttachmentHandler) ConfirmUpload(c *gin.Context) {
 
 	att, ev, err := h.svc.ConfirmUpload(c.Request.Context(), orderID, uid, req)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidFileKey) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save attachment"})
 		return
 	}
@@ -83,7 +89,6 @@ func (h *AttachmentHandler) ListAttachments(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"attachments": items})
 }
-
 
 func (h *AttachmentHandler) GetDownloadURL(c *gin.Context) {
 	fileKey := c.Query("key")
