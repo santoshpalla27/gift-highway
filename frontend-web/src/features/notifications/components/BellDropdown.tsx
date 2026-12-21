@@ -3,8 +3,9 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { useNotifications } from '../hooks/useNotifications'
 import { useNotifPreference } from '../hooks/useNotifPreference'
 import type { DisplayGroup } from '../hooks/useNotifications'
-import type { NotificationEvent } from '../../../services/notificationService'
+import { useAuthStore } from '../../../store/authStore'
 import { formatRelative } from '../../../utils/date'
+import { notificationEventAction, notificationEventPreview, notificationOrderReference } from '../notificationCopy'
 
 function playNotificationSound() {
   try {
@@ -36,38 +37,6 @@ function playNotificationSound() {
 
 type Tab = 'mine' | 'others'
 
-// ── Event preview text ────────────────────────────────────────────────────────
-
-function eventPreview(e: NotificationEvent): string {
-  const p = e.payload ?? {}
-  switch (e.type) {
-    case 'customer_message':
-      return `${p.customer_name ?? 'Customer'}: ${String(p.text ?? '').slice(0, 60)}`
-    case 'customer_attachment':
-      return `${p.customer_name ?? 'Customer'} uploaded ${p.file_name ?? 'a file'}`
-    case 'comment_added':
-      return `${e.actor_name}: ${String(p.text ?? '').replace(/^\[reply:[^\]]+\]\n?/, '').slice(0, 60)}`
-    case 'attachment_added':
-      return `${e.actor_name} uploaded ${p.file_name ?? 'a file'}`
-    case 'status_changed':
-      return `${e.actor_name} changed status to ${p.to ?? ''}`
-    case 'assignees_changed':
-      return `${e.actor_name} updated assignees`
-    case 'due_date_changed':
-      return `${e.actor_name} changed due date`
-    case 'staff_portal_reply':
-      return `${e.actor_name}: ${String(p.text ?? '').slice(0, 60)}`
-    case 'user_mentioned':
-      return `${e.actor_name} mentioned you: ${String(p.text ?? '').replace(/@\[([^\]]+)\]/g, '@$1').slice(0, 50)}`
-    default:
-      return `${e.actor_name} updated the order`
-  }
-}
-
-function isMessageType(type: string): boolean {
-  return type === 'comment_added'
-}
-
 function priorityDot(priority: string) {
   const color = priority === 'high' ? '#EF4444' : priority === 'medium' ? '#F59E0B' : '#9CA3AF'
   return (
@@ -81,16 +50,18 @@ function priorityDot(priority: string) {
 // ── Group row ─────────────────────────────────────────────────────────────────
 
 function GroupRow({ group, onOpen }: { group: DisplayGroup; onOpen: () => void }) {
+  const userId = useAuthStore(state => state.user?.id)
+  const orderReference = notificationOrderReference(group)
+  const grouped = group.unread_count >= 2
+  const event = grouped ? undefined : group.events[0]
   const topPriority = group.events[0]?.priority ?? 'medium'
-  const topType = group.events[0]?.type ?? ''
-  const newEventLabel = group.unread_count >= 2
-    ? `${group.unread_count} new ${isMessageType(topType) ? 'messages' : 'events'}`
-    : null
+  const heading = event ? `${orderReference} · ${notificationEventAction(event, userId)}` : orderReference
+  const preview = event ? notificationEventPreview(event, userId) : ''
 
   return (
     <button
       onClick={onOpen}
-      aria-label={`Order #${group.order_title}: ${group.unread_count > 0 ? `${group.unread_count} unread` : 'read'}`}
+      aria-label={[heading, group.isRead ? 'read' : `${group.unread_count} unread`, preview].filter(Boolean).join(', ')}
       className={group.isRead ? 'notif-group-row notif-group-read' : 'notif-group-row'}
       style={{
         display: 'flex', flexDirection: 'column', gap: 4,
@@ -107,7 +78,7 @@ function GroupRow({ group, onOpen }: { group: DisplayGroup; onOpen: () => void }
           color: group.isRead ? 'var(--text-secondary)' : 'var(--text-primary)',
           flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          Order #{group.order_title}
+          {heading}
         </span>
         {!group.isRead && (
           <span style={{
@@ -119,24 +90,23 @@ function GroupRow({ group, onOpen }: { group: DisplayGroup; onOpen: () => void }
         )}
       </div>
 
-      {!group.isRead && newEventLabel ? (
-        <div style={{ paddingLeft: 15, fontSize: 12, color: 'var(--text-tertiary)' }}>
-          {newEventLabel}
+      {grouped && (
+        <div style={{ paddingLeft: group.isRead ? 0 : 15, fontSize: 12, color: 'var(--text-tertiary)' }}>
+          {group.unread_count} updates
         </div>
-      ) : (
-        group.events.slice(0, 1).map(e => (
-          <div key={e.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, paddingLeft: group.isRead ? 0 : 15 }}>
-            <span className="notif-group-preview" style={{
-              fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.4,
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1,
-            }}>
-              {eventPreview(e)}
-            </span>
-            <span style={{ fontSize: 10, color: 'var(--text-tertiary)', flexShrink: 0, whiteSpace: 'nowrap', opacity: 0.7 }}>
-              {formatRelative(e.created_at)}
-            </span>
-          </div>
-        ))
+      )}
+      {event && (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, paddingLeft: group.isRead ? 0 : 15 }}>
+          <span className="notif-group-preview" style={{
+            fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.4,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1,
+          }}>
+            {preview}
+          </span>
+          <span style={{ fontSize: 10, color: 'var(--text-tertiary)', flexShrink: 0, whiteSpace: 'nowrap', opacity: 0.7 }}>
+            {formatRelative(event.created_at)}
+          </span>
+        </div>
       )}
     </button>
   )

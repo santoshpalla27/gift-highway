@@ -208,13 +208,18 @@ func (h *EventHandler) AddComment(c *gin.Context) {
 	}
 	req.Text = utils.Strip(req.Text)
 
-	event, err := h.eventService.AddComment(c.Request.Context(), orderID, uid, req.Text)
+	event, mentionedUserIDs, err := h.eventService.AddComment(c.Request.Context(), orderID, uid, req.Text)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to add comment"})
 		return
 	}
 
 	resp := toEventResponse(event)
-	h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, orderID, resp))
+	// Publish the comment and its persisted mentions as one realtime event so
+	// the push worker can choose one alert per recipient.
+	h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, orderID, struct {
+		eventResponse
+		MentionedUserIDs []string `json:"mentioned_user_ids,omitempty"`
+	}{resp, mentionedUserIDs}))
 	c.JSON(http.StatusCreated, gin.H{"event": resp})
 }

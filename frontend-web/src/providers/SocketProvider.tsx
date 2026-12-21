@@ -121,6 +121,11 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
           if (event.type === 'order.event_added' && event.entity_id) {
             qc.invalidateQueries({ queryKey: ['orders', event.entity_id, 'events'] })
             qc.invalidateQueries({ queryKey: ['orders', event.entity_id] })
+            if (event.payload?.type === 'order_created') {
+              qc.invalidateQueries({ queryKey: ['notifications-activity'] })
+              qc.invalidateQueries({ queryKey: ['notifications-orders'] })
+              qc.invalidateQueries({ queryKey: ['notifications-order', event.entity_id] })
+            }
           }
 
           if (event.type === 'order.event_deleted' && event.entity_id) {

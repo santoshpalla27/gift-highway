@@ -5,6 +5,7 @@ const GROUPS: { label: string; types: { key: string; label: string }[] }[] = [
   {
     label: 'Important Updates',
     types: [
+      { key: 'order_created', label: 'New Orders' },
       { key: 'assignees_changed', label: 'Assignment Changes' },
     ],
   },

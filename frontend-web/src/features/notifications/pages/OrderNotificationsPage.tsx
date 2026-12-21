@@ -2,14 +2,17 @@ import { useState, useMemo, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { notificationService, type NotificationEvent } from '../../../services/notificationService'
-import { formatRelative, formatDate } from '../../../utils/date'
+import { orderService } from '../../../services/orderService'
+import { formatRelative } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
 import { FilterPill } from '../../../components/system/FilterPill'
 import { PRIORITY_META } from '../../../constants/status'
+import { notificationEventAction, notificationEventPreview, notificationOrderReference } from '../notificationCopy'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const EVENT_TYPE_OPTIONS = [
+  { value: 'order_created',       label: 'New Order',          color: '#6366F1' },
   { value: 'comment_added',       label: 'Comments',           color: '#6B7280' },
   { value: 'attachment_added',    label: 'Attachments',        color: '#6B7280' },
   { value: 'status_changed',      label: 'Status Changes',     color: '#3B82F6' },
@@ -17,6 +20,7 @@ const EVENT_TYPE_OPTIONS = [
 ] as const
 
 const EVENT_ICON_COLOR: Record<string, string> = {
+  order_created:       '#6366F1',
   customer_message:    '#6366F1',
   customer_attachment: '#10B981',
   comment_added:       '#6B7280',
@@ -29,24 +33,16 @@ const EVENT_ICON_COLOR: Record<string, string> = {
   order_updated:       '#9CA3AF',
 }
 
-const EVENT_TYPE_LABEL: Record<string, string> = {
-  customer_message:    'Customer Message',
-  customer_attachment: 'Customer File',
-  comment_added:       'Comment',
-  attachment_added:    'Attachment',
-  status_changed:      'Status Change',
-  due_date_changed:    'Due Date Change',
-  priority_changed:    'Priority Change',
-  assignees_changed:   'Assignee Change',
-  staff_portal_reply:  'Portal Reply',
-  order_updated:       'Order Update',
-}
-
 // ── Event icon ────────────────────────────────────────────────────────────────
 
 function EventIcon({ type }: { type: string }) {
   const color = EVENT_ICON_COLOR[type] ?? '#9CA3AF'
   const icons: Record<string, React.ReactNode> = {
+    order_created: (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2">
+        <circle cx="12" cy="12" r="10"/><path d="M12 8v8m-4-4h8"/>
+      </svg>
+    ),
     customer_message: (
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2">
         <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
@@ -111,36 +107,6 @@ function EventIcon({ type }: { type: string }) {
   )
 }
 
-// ── Event summary text ────────────────────────────────────────────────────────
-
-function eventSummary(e: NotificationEvent): string {
-  const p = e.payload ?? {}
-  switch (e.type) {
-    case 'customer_message':
-      return `${p.customer_name ?? 'Customer'}: ${String(p.text ?? '').replace(/\[attachment:\d+:[^\]]+\]/g, '').trim().slice(0, 120) || 'sent a message'}`
-    case 'customer_attachment':
-      return `${p.customer_name ?? 'Customer'} uploaded ${p.file_name ?? 'a file'}`
-    case 'comment_added':
-      return `${e.actor_name}: ${String(p.text ?? '').replace(/^\[reply:[^\]]+\]\n?/, '').replace(/@\[([^\]]+)\]/g, '@$1').slice(0, 120)}`
-    case 'attachment_added':
-      return `${e.actor_name} uploaded ${p.file_name ?? 'a file'}`
-    case 'status_changed':
-      return `${e.actor_name} changed status to ${p.to ?? ''}`
-    case 'due_date_changed':
-      return `${e.actor_name} changed due date to ${p.to ? formatDate(p.to) : 'none'}`
-    case 'assignees_changed':
-      return `${e.actor_name} updated assignees`
-    case 'priority_changed':
-      return `${e.actor_name} changed priority to ${p.to ?? ''}`
-    case 'staff_portal_reply':
-      return `${e.actor_name} replied in portal: ${String(p.text ?? '').slice(0, 80)}`
-    case 'order_updated':
-      return `${e.actor_name} updated the order`
-    default:
-      return `${e.actor_name} made a change`
-  }
-}
-
 const pillItem = (active: boolean): React.CSSProperties => ({
   padding: '9px 14px', fontSize: 13, cursor: 'pointer',
   background: active ? '#EEF2FF' : 'transparent',
@@ -155,7 +121,8 @@ export function OrderNotificationsPage() {
   const { orderId } = useParams<{ orderId: string }>()
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const { isAuthenticated } = useAuthStore()
+  const { isAuthenticated, user } = useAuthStore()
+  const userId = user?.id
 
   const [search, setSearch] = useState('')
   const [eventTypeFilter, setEventTypeFilter] = useState('')
@@ -204,20 +171,27 @@ export function OrderNotificationsPage() {
     )
     if (search.trim()) {
       const q = search.toLowerCase()
-      evts = evts.filter(e => eventSummary(e).toLowerCase().includes(q) || e.actor_name.toLowerCase().includes(q))
+      evts = evts.filter(e => notificationEventPreview(e, userId).toLowerCase().includes(q)
+        || notificationEventAction(e, userId).toLowerCase().includes(q)
+        || e.actor_name.toLowerCase().includes(q))
     }
     if (eventTypeFilter) evts = evts.filter(e => e.type === eventTypeFilter)
     if (priorityFilter) evts = evts.filter(e => e.priority === priorityFilter)
     if (unreadOnly) evts = evts.filter(e => isUnread(e))
     return evts
-  }, [allEvents, search, eventTypeFilter, priorityFilter, unreadOnly, lastSeenAt])
+  }, [allEvents, search, eventTypeFilter, priorityFilter, unreadOnly, lastSeenAt, userId])
 
   const unreadCount = allEvents.filter(e => isUnread(e)).length
   const hasFilters = !!(search || eventTypeFilter || priorityFilter || unreadOnly)
 
-  // Pull order number/title from the summaries cache if available
-  const summariesData = qc.getQueryData<{ orders: { order_id: string; order_number: number; order_title: string }[] }>(['notifications-orders'])
-  const orderInfo = summariesData?.orders.find(o => o.order_id === orderId)
+  const { data: orderInfo } = useQuery({
+    queryKey: ['orders', orderId],
+    queryFn: () => orderService.getOrder(orderId!),
+    enabled: isAuthenticated && !!orderId,
+  })
+  const orderReference = orderInfo
+    ? notificationOrderReference({ order_number: orderInfo.order_number, order_title: orderInfo.title })
+    : ''
 
   const eventTypeLabel = EVENT_TYPE_OPTIONS.find(o => o.value === eventTypeFilter)?.label
 
@@ -253,20 +227,9 @@ export function OrderNotificationsPage() {
           </button>
 
           <div style={{ marginTop: '-6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {orderInfo && (
-                <span style={{
-                  fontSize: 12, fontWeight: 700, color: '#6366F1',
-                  background: '#EEF2FF', border: '1px solid #C7D2FE',
-                  borderRadius: 6, padding: '3px 8px', fontFamily: 'monospace',
-                }}>
-                  Order #{orderInfo.order_title}
-                </span>
-              )}
-              <h1 style={{ fontSize: 20, fontWeight: 700, color: '#111827', margin: 0, letterSpacing: '-0.4px' }}>
-                {orderInfo?.order_title ?? 'Order Notifications'}
-              </h1>
-            </div>
+            <h1 style={{ fontSize: 20, fontWeight: 700, color: '#111827', margin: 0, letterSpacing: '-0.4px' }}>
+              {orderReference || 'Order Notifications'}
+            </h1>
             <p style={{ fontSize: 13, color: '#6B7280', margin: '4px 0 0' }}>
               {isLoading ? 'Loading…' : `${allEvents.length} total · ${unreadCount} unread`}
             </p>
@@ -487,15 +450,15 @@ export function OrderNotificationsPage() {
 
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 3 }}>
-                      <span style={{ fontSize: 11, fontWeight: 600, color: EVENT_ICON_COLOR[e.type] ?? '#9CA3AF', background: `${EVENT_ICON_COLOR[e.type] ?? '#9CA3AF'}14`, borderRadius: 4, padding: '1px 6px' }}>
-                        {EVENT_TYPE_LABEL[e.type] ?? e.type}
+                      <span style={{ fontSize: 13, fontWeight: 700, color: '#374151' }}>
+                        {orderReference ? `${orderReference} · ` : ''}{notificationEventAction(e, userId)}
                       </span>
                       {unread && (
                         <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#6366F1', flexShrink: 0 }} />
                       )}
                     </div>
                     <p style={{ margin: 0, fontSize: 13, color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {eventSummary(e)}
+                      {notificationEventPreview(e, userId)}
                     </p>
                   </div>
 

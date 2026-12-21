@@ -25,6 +25,7 @@ type NotificationEvent struct {
 
 // notifiableTypes are the event types that generate notifications.
 var notifiableTypes = []string{
+	"order_created",
 	"comment_added",
 	"attachment_added",
 	"status_changed",

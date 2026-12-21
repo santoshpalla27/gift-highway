@@ -9,38 +9,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useNotifications } from '../../hooks/useNotifications'
 import { useNotifPreference } from '../../hooks/useNotifPreference'
 import type { DisplayGroup } from '../../hooks/useNotifications'
-import type { NotificationEvent } from '../../services/notificationService'
+import { useAuthStore } from '../../store/authStore'
 import { formatRelative } from '../../utils/date'
+import { notificationEventAction, notificationPreview } from '../../utils/notificationCopy'
 
 type Tab = 'mine' | 'others'
-
-// ── Event preview ─────────────────────────────────────────────────────────────
-
-function eventPreview(e: NotificationEvent): string {
-  const p = e.payload ?? {}
-  switch (e.type) {
-    case 'customer_message':
-      return `${p.customer_name ?? 'Customer'}: ${String(p.text ?? '').slice(0, 60)}`
-    case 'customer_attachment':
-      return `${p.customer_name ?? 'Customer'} uploaded ${p.file_name ?? 'a file'}`
-    case 'comment_added':
-      return `${e.actor_name}: ${String(p.text ?? '').replace(/^\[reply:[^\]]+\]\n?/, '').slice(0, 60)}`
-    case 'attachment_added':
-      return `${e.actor_name} uploaded ${p.file_name ?? 'a file'}`
-    case 'status_changed':
-      return `${e.actor_name} changed status to ${p.to ?? ''}`
-    case 'assignees_changed':
-      return `${e.actor_name} updated assignees`
-    case 'due_date_changed':
-      return `${e.actor_name} changed due date`
-    case 'staff_portal_reply':
-      return `${e.actor_name}: ${String(p.text ?? '').slice(0, 60)}`
-    case 'user_mentioned':
-      return `${e.actor_name} mentioned you: ${String(p.text ?? '').replace(/@\[([^\]]+)\]/g, '@$1').slice(0, 50)}`
-    default:
-      return `${e.actor_name} updated the order`
-  }
-}
 
 function priorityColor(priority: string) {
   if (priority === 'high')   return '#EF4444'
@@ -55,8 +28,14 @@ function GroupRow({ group, onOpen, onMarkRead }: {
   onOpen: () => void
   onMarkRead?: () => void
 }) {
+  const userId = useAuthStore(s => s.user?.id)
+  const grouped = group.unread_count >= 2
+  const event = grouped ? undefined : group.events[0]
   const topPriority = group.events[0]?.priority ?? 'medium'
   const isRead = group.isRead
+  const orderTitle = group.order_number ? `Order #${group.order_number}` : group.order_title
+  const heading = event ? `${orderTitle} · ${notificationEventAction(event, userId)}` : orderTitle
+  const preview = event ? notificationPreview(event, userId) : ''
 
   return (
     <TouchableOpacity
@@ -64,14 +43,14 @@ function GroupRow({ group, onOpen, onMarkRead }: {
       activeOpacity={0.7}
       style={[S.groupRow, isRead && S.groupRowRead]}
       accessibilityRole="button"
-      accessibilityLabel={`Order ${group.order_title}${!isRead ? `, ${group.unread_count} unread` : ', read'}`}
+      accessibilityLabel={[heading, isRead ? 'Read' : `${group.unread_count} unread`, preview].filter(Boolean).join(', ')}
     >
       <View style={S.groupHeader}>
         {!isRead && (
           <View style={[S.dot, { backgroundColor: priorityColor(topPriority) }]} />
         )}
-        <Text style={[S.groupTitle, isRead && S.groupTitleRead]} numberOfLines={1}>
-          Order #{group.order_title}
+        <Text style={[S.groupTitle, isRead && S.groupTitleRead]} numberOfLines={2}>
+          {heading}
         </Text>
         {!isRead && (
           <View style={S.badge}>
@@ -91,17 +70,14 @@ function GroupRow({ group, onOpen, onMarkRead }: {
         )}
       </View>
 
-      {!isRead && group.unread_count >= 2 ? (
-        <Text style={S.preview}>{group.unread_count} new messages</Text>
-      ) : (
-        group.events.slice(0, 1).map(e => (
-          <View key={e.id} style={S.previewRow}>
-            <Text style={[S.preview, isRead && S.previewRead]} numberOfLines={1}>
-              {eventPreview(e)}
-            </Text>
-            <Text style={S.time}>{formatRelative(e.created_at)}</Text>
-          </View>
-        ))
+      {grouped && <Text style={S.preview}>{group.unread_count} updates</Text>}
+      {event && (
+        <View style={S.previewRow}>
+          <Text style={[S.preview, isRead && S.previewRead]} numberOfLines={2}>
+            {preview}
+          </Text>
+          <Text style={S.time}>{formatRelative(event.created_at)}</Text>
+        </View>
       )}
     </TouchableOpacity>
   )

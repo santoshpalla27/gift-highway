@@ -5,10 +5,12 @@ import { notificationService, type FlatActivityEvent } from '../../../services/n
 import { formatDate, formatDateTime, formatRelative } from '../../../utils/date'
 import { useAuthStore } from '../../../store/authStore'
 import { DateInput } from '../../../components/system/DateInput'
+import { notificationEventAction, notificationEventPreview, notificationOrderReference } from '../notificationCopy'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const EVENT_TYPE_OPTIONS = [
+  { value: 'order_created',       label: 'New Order',         color: '#6366F1' },
   { value: 'comment_added',       label: 'Comment',           color: '#6B7280' },
   { value: 'attachment_added',    label: 'Attachment',        color: '#6B7280' },
   { value: 'status_changed',      label: 'Status Change',     color: '#3B82F6' },
@@ -18,21 +20,8 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'order_updated',       label: 'Order Update',      color: '#9CA3AF' },
 ] as const
 
-const EVENT_TYPE_LABEL: Record<string, string> = {
-  customer_message:    'Customer Message',
-  customer_attachment: 'Customer File',
-  comment_added:       'Comment',
-  attachment_added:    'Attachment',
-  status_changed:      'Status Change',
-  assignees_changed:   'Assignee Change',
-  due_date_changed:    'Due Date Change',
-  priority_changed:    'Priority Change',
-  staff_portal_reply:  'Portal Reply',
-  order_updated:       'Order Update',
-  user_mentioned:      'Mention',
-}
-
 const EVENT_ICON_COLOR: Record<string, string> = {
+  order_created:       '#6366F1',
   customer_message:    '#6366F1',
   customer_attachment: '#10B981',
   comment_added:       '#6B7280',
@@ -50,6 +39,11 @@ const EVENT_ICON_COLOR: Record<string, string> = {
 function EventIcon({ type }: { type: string }) {
   const color = EVENT_ICON_COLOR[type] ?? '#9CA3AF'
   const icons: Record<string, React.ReactNode> = {
+    order_created: (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2">
+        <circle cx="12" cy="12" r="10"/><path d="M12 8v8m-4-4h8"/>
+      </svg>
+    ),
     customer_message: (
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2">
         <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
@@ -112,36 +106,6 @@ function EventIcon({ type }: { type: string }) {
       )}
     </div>
   )
-}
-
-// ── Event summary text ────────────────────────────────────────────────────────
-
-function eventSummary(e: FlatActivityEvent): string {
-  const p = e.payload ?? {}
-  switch (e.type) {
-    case 'customer_message':
-      return `${p.customer_name ?? 'Customer'}: ${String(p.text ?? '').replace(/\[attachment:\d+:[^\]]+\]/g, '').trim().slice(0, 120) || 'sent a message'}`
-    case 'customer_attachment':
-      return `${p.customer_name ?? 'Customer'} uploaded ${p.file_name ?? 'a file'}`
-    case 'comment_added':
-      return `${e.actor_name}: ${String(p.text ?? '').replace(/^\[reply:[^\]]+\]\n?/, '').replace(/@\[([^\]]+)\]/g, '@$1').slice(0, 120)}`
-    case 'attachment_added':
-      return `${e.actor_name} uploaded ${p.file_name ?? 'a file'}`
-    case 'status_changed':
-      return `${e.actor_name} changed status to ${p.to ?? ''}`
-    case 'due_date_changed':
-      return `${e.actor_name} changed due date to ${p.to ? formatDate(p.to) : 'none'}`
-    case 'assignees_changed':
-      return `${e.actor_name} updated assignees`
-    case 'priority_changed':
-      return `${e.actor_name} changed priority to ${p.to ?? ''}`
-    case 'staff_portal_reply':
-      return `${e.actor_name} replied in portal: ${String(p.text ?? '').slice(0, 80)}`
-    case 'order_updated':
-      return `${e.actor_name} updated the order`
-    default:
-      return `${e.actor_name} made a change`
-  }
 }
 
 // ── FilterPill ────────────────────────────────────────────────────────────────
@@ -223,7 +187,8 @@ const pillItem = (active: boolean): React.CSSProperties => ({
 
 export function NotificationsPage() {
   const navigate = useNavigate()
-  const { isAuthenticated } = useAuthStore()
+  const { isAuthenticated, user } = useAuthStore()
+  const userId = user?.id
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -267,7 +232,11 @@ export function NotificationsPage() {
       if (eventTypeFilter && e.type !== eventTypeFilter) return false
       if (orderSearch.trim()) {
         const q = orderSearch.trim().toLowerCase()
-        if (e.order_title.toLowerCase() !== q && String(e.order_number) !== q) return false
+        if (
+          e.order_title.toLowerCase() !== q &&
+          notificationOrderReference(e).toLowerCase() !== q &&
+          String(e.order_number) !== q
+        ) return false
       }
       if (dateFrom) {
         if (new Date(e.created_at).getTime() < new Date(dateFrom + 'T00:00:00+05:30').getTime()) return false
@@ -482,15 +451,14 @@ export function NotificationsPage() {
         {/* Table header */}
         <div style={{
           display: 'grid',
-          gridTemplateColumns: '32px 1fr 180px 160px',
+          gridTemplateColumns: '32px minmax(0, 1fr) 160px',
           gap: 12, padding: '10px 20px',
           background: '#F0F1F5', borderBottom: '1px solid #E4E6EF',
           fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase',
           letterSpacing: '.5px', color: '#9CA3AF',
         }}>
           <div />
-          <div>Event</div>
-          <div>Order</div>
+          <div>Order activity</div>
           <div>Timestamp</div>
         </div>
 
@@ -499,7 +467,7 @@ export function NotificationsPage() {
             <div>
               {[...Array(8)].map((_, i) => (
                 <div key={i} style={{
-                  display: 'grid', gridTemplateColumns: '32px 1fr 180px 160px',
+                  display: 'grid', gridTemplateColumns: '32px minmax(0, 1fr) 160px',
                   gap: 12, padding: '14px 20px', borderBottom: '1px solid #F3F4F6', alignItems: 'center',
                 }}>
                   <div style={{ width: 30, height: 30, borderRadius: '50%', background: '#F3F4F6', animation: 'pulse 1.5s ease-in-out infinite' }} />
@@ -507,7 +475,6 @@ export function NotificationsPage() {
                     <div style={{ height: 13, width: '65%', borderRadius: 6, background: '#F3F4F6', animation: 'pulse 1.5s ease-in-out infinite', marginBottom: 6 }} />
                     <div style={{ height: 11, width: '25%', borderRadius: 6, background: '#F3F4F6', animation: 'pulse 1.5s ease-in-out infinite' }} />
                   </div>
-                  <div style={{ height: 14, width: 120, borderRadius: 6, background: '#F3F4F6', animation: 'pulse 1.5s ease-in-out infinite' }} />
                   <div style={{ height: 13, width: 100, borderRadius: 6, background: '#F3F4F6', animation: 'pulse 1.5s ease-in-out infinite' }} />
                 </div>
               ))}
@@ -537,7 +504,7 @@ export function NotificationsPage() {
                   className="activity-row"
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '32px 1fr 180px 160px',
+                    gridTemplateColumns: '32px minmax(0, 1fr) 160px',
                     gap: 12, padding: '13px 20px',
                     borderBottom: i < filtered.length - 1 ? '1px solid #F3F4F6' : 'none',
                     alignItems: 'center', background: '#FFFFFF',
@@ -547,25 +514,13 @@ export function NotificationsPage() {
                   <EventIcon type={e.type} />
 
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                      <span style={{
-                        fontSize: 11, fontWeight: 600,
-                        color: EVENT_ICON_COLOR[e.type] ?? '#9CA3AF',
-                        background: `${EVENT_ICON_COLOR[e.type] ?? '#9CA3AF'}14`,
-                        borderRadius: 4, padding: '1px 6px', flexShrink: 0,
-                      }}>
-                        {EVENT_TYPE_LABEL[e.type] ?? e.type}
-                      </span>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#374151', marginBottom: 3 }}>
+                      <span style={{ color: '#2563EB' }}>{notificationOrderReference(e)}</span>
+                      {' · ' + notificationEventAction(e, userId)}
                     </div>
                     <p style={{ margin: 0, fontSize: 13, color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {eventSummary(e)}
+                      {notificationEventPreview(e, userId)}
                     </p>
-                  </div>
-
-                  <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <span style={{ fontWeight: 700, fontSize: 13.5, color: '#2563EB' }}>
-                      #{e.order_title}
-                    </span>
                   </div>
 
                   <div>

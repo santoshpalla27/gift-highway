@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,9 @@ var pushWorthy = map[string]bool{
 	"comment_added":       true,
 	"user_mentioned":      true,
 	"attachment_added":    true,
+	"due_date_changed":    true,
+	"priority_changed":    true,
+	"order_updated":       true,
 	"customer_message":    true,
 	"customer_attachment": true,
 	"staff_portal_reply":  true,
@@ -43,7 +47,7 @@ var defaultEnabled = map[string]bool{
 	"customer_attachment": true,
 	"assignees_changed":   true,
 	"status_changed":      true,
-	"due_date_changed":    false,
+	"due_date_changed":    true,
 	"comment_added":       true,
 	"attachment_added":    true,
 	"staff_portal_reply":  true,
@@ -54,9 +58,10 @@ var defaultEnabled = map[string]bool{
 
 // bufferedEvent holds one pending event for a user+order batch.
 type bufferedEvent struct {
-	evType    string
-	actorName string
-	payload   json.RawMessage
+	evType        string
+	actorName     string
+	payload       json.RawMessage
+	assignedToYou bool
 }
 
 // orderBatch accumulates events for one (user, order) pair.
@@ -217,11 +222,12 @@ type rtEvent struct {
 }
 
 type eventPayload struct {
-	OrderID   string          `json:"order_id"`
-	Type      string          `json:"type"`
-	ActorID   *string         `json:"actor_id"`
-	ActorName string          `json:"actor_name"`
-	Payload   json.RawMessage `json:"payload"`
+	OrderID          string          `json:"order_id"`
+	Type             string          `json:"type"`
+	ActorID          *string         `json:"actor_id"`
+	ActorName        string          `json:"actor_name"`
+	Payload          json.RawMessage `json:"payload"`
+	MentionedUserIDs []string        `json:"mentioned_user_ids"`
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
@@ -300,15 +306,26 @@ func (p *Pusher) handle(msg *pq.Notification) {
 		return
 	}
 
+	var assignment struct {
+		AddedUserIDs []string `json:"added_assignee_ids"`
+	}
+	if ep.Type == "assignees_changed" {
+		_ = json.Unmarshal(ep.Payload, &assignment)
+	}
 	for _, uid := range userIDs {
-		if !p.shouldPush(uid, ep.OrderID, ep.Type) {
+		recipientEvent := ev
+		if ep.Type == "comment_added" && slices.Contains(ep.MentionedUserIDs, uid) &&
+			p.shouldPush(uid, ep.OrderID, "user_mentioned") {
+			recipientEvent.evType = "user_mentioned"
+		} else if !p.shouldPush(uid, ep.OrderID, ep.Type) {
 			continue
 		}
-		if highPriority[ep.Type] {
+		recipientEvent.assignedToYou = slices.Contains(assignment.AddedUserIDs, uid)
+		if highPriority[recipientEvent.evType] {
 			// Customer messages and attachments are time-sensitive — bypass buffer.
-			p.sendBatch(uid, ep.OrderID, []bufferedEvent{ev})
+			p.sendBatch(uid, ep.OrderID, []bufferedEvent{recipientEvent})
 		} else {
-			p.bufferEvent(uid, ep.OrderID, ev)
+			p.bufferEvent(uid, ep.OrderID, recipientEvent)
 		}
 	}
 }
@@ -455,20 +472,11 @@ func (p *Pusher) sendBatch(userID, orderID string, events []bufferedEvent) {
 	}
 
 	var orderTitle string
-	p.db.QueryRow(`SELECT title FROM orders WHERE id::text = $1`, orderID).Scan(&orderTitle)
-	if orderTitle == "" {
-		orderTitle = orderID
+	if err := p.db.QueryRow(`SELECT title FROM orders WHERE id::text = $1`, orderID).Scan(&orderTitle); err != nil {
+		return
 	}
 
-	// 1 event  → full detail (immediate send)
-	// 2+ events → count summary replacing the first notification
-	var title, body string
-	if len(events) == 1 {
-		title, body = buildContent(events[0].evType, events[0].actorName, events[0].payload, orderTitle)
-	} else {
-		title = fmt.Sprintf("Order #%s", orderTitle)
-		body = fmt.Sprintf("%d new messages", len(events))
-	}
+	title, body := buildNotification(orderTitle, events)
 
 	// collapseId (iOS apns-collapse-id) + tag (Android notification tag) share the
 	// same value so the OS replaces the previous notification for this order
@@ -535,7 +543,7 @@ func (p *Pusher) shouldPush(userID, orderID, eventType string) bool {
 	}
 
 	// Scope filter — always enforced, even for users with no saved prefs.
-	if scope == "my_orders" {
+	if scope == "my_orders" && eventType != "user_mentioned" {
 		var isAssigned bool
 		p.db.QueryRow(
 			`SELECT EXISTS(SELECT 1 FROM order_assignees WHERE order_id::text = $1 AND user_id::text = $2)`,
@@ -550,132 +558,6 @@ func (p *Pusher) shouldPush(userID, orderID, eventType string) bool {
 		return enabled
 	}
 	return defaultEnabled[eventType]
-}
-
-// ── Content builders ──────────────────────────────────────────────────────────
-
-func buildShortLine(eventType, actorName string, payload json.RawMessage) string {
-	trunc := func(s string, n int) string {
-		r := []rune(s)
-		if len(r) > n {
-			return string(r[:n-1]) + "…"
-		}
-		return s
-	}
-	switch eventType {
-	case "comment_added", "user_mentioned", "staff_portal_reply", "customer_message":
-		var p struct {
-			Text string `json:"text"`
-		}
-		json.Unmarshal(payload, &p)
-		if p.Text != "" {
-			return trunc(actorName+": "+p.Text, 60)
-		}
-		return actorName + " left a message"
-	case "status_changed":
-		var p struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		}
-		json.Unmarshal(payload, &p)
-		return "Status: " + p.From + " → " + p.To
-	case "attachment_added", "customer_attachment":
-		return actorName + " uploaded a file"
-	case "assignees_changed":
-		return actorName + " updated assignees"
-	case "order_created":
-		return actorName + " created this order"
-	default:
-		return actorName + " made an update"
-	}
-}
-
-func buildContent(eventType, actorName string, payload json.RawMessage, orderTitle string) (title, body string) {
-	trunc := func(s string, n int) string {
-		r := []rune(s)
-		if len(r) > n {
-			return string(r[:n-1]) + "…"
-		}
-		return s
-	}
-	ref := fmt.Sprintf("Order #%s", orderTitle)
-
-	switch eventType {
-	case "order_created":
-		var p struct {
-			OrderDescription string `json:"order_description"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "📦 New Order"
-		body = actorName + " created " + ref
-		if p.OrderDescription != "" {
-			body += " – " + p.OrderDescription
-		}
-	case "status_changed":
-		var p struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "🔄 Status Update"
-		body = ref + ": " + p.From + " → " + p.To
-	case "comment_added":
-		var p struct {
-			Text string `json:"text"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "💬 New Comment"
-		body = trunc(actorName+": "+p.Text, 100)
-	case "user_mentioned":
-		var p struct {
-			Text string `json:"text"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "💬 You were mentioned"
-		body = trunc(actorName+" mentioned you: "+p.Text, 100)
-	case "attachment_added":
-		title = "📎 New Attachment"
-		body = actorName + " uploaded a file on " + ref
-	case "customer_message":
-		var p struct {
-			Text         string `json:"text"`
-			CustomerName string `json:"customer_name"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "💬 Customer Message"
-		sender := p.CustomerName
-		if sender == "" {
-			sender = "Customer"
-		}
-		if p.Text != "" {
-			body = trunc(sender+": "+p.Text, 100)
-		} else {
-			body = sender + " sent a message on " + ref
-		}
-	case "customer_attachment":
-		title = "📎 Customer File"
-		body = "Customer uploaded a file on " + ref
-	case "staff_portal_reply":
-		var p struct {
-			Text string `json:"text"`
-		}
-		json.Unmarshal(payload, &p)
-		title = "💬 Portal Reply"
-		if p.Text != "" {
-			body = trunc(actorName+": "+p.Text, 100)
-		} else {
-			body = actorName + " replied on " + ref
-		}
-	case "assignees_changed":
-		title = "👤 Assignment Updated"
-		body = actorName + " updated assignees on " + ref
-	default:
-		title = "📦 Gift Highway"
-		body = "New activity on " + ref
-	}
-	// Always surface the order ID in the title so it's visible on every notification.
-	title = fmt.Sprintf("%s · %s", title, ref)
-	return
 }
 
 // ── DB helpers ────────────────────────────────────────────────────────────────

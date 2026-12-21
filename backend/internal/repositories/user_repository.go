@@ -178,6 +178,15 @@ func (r *UserRepository) FindByFullNames(ctx context.Context, names []string) ([
 	return users, err
 }
 
+func (r *UserRepository) FindNamesByIDs(ctx context.Context, ids []string) ([]UserMention, error) {
+	var users []UserMention
+	err := r.db.SelectContext(ctx, &users, `
+		SELECT id, TRIM(CONCAT(first_name, ' ', COALESCE(last_name, ''))) AS full_name
+		FROM users WHERE id = ANY($1::uuid[])
+	`, pq.Array(ids))
+	return users, err
+}
+
 func (r *UserRepository) CountAdmins(ctx context.Context) (int, error) {
 	var count int
 	err := r.db.GetContext(ctx, &count, `SELECT COUNT(*) FROM users WHERE role='admin' AND is_active=true`)

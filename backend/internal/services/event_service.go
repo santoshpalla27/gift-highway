@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"regexp"
+	"slices"
 
 	"github.com/company/app/backend/internal/models"
 	"github.com/company/app/backend/internal/repositories"
@@ -36,28 +37,54 @@ func (s *EventService) Record(ctx context.Context, orderID string, actorID *stri
 	return s.repo.Create(ctx, orderID, actorID, eventType, payload)
 }
 
-func (s *EventService) AddComment(ctx context.Context, orderID, actorID, text string) (*models.OrderEvent, error) {
+func (s *EventService) RecordAssignmentChange(ctx context.Context, orderID, actorID string, current, added, removed []string) (*models.OrderEvent, error) {
+	users, _ := s.userRepo.FindNamesByIDs(ctx, append(slices.Clone(added), removed...))
+	names := make(map[string]string, len(users))
+	for _, user := range users {
+		names[user.ID] = user.FullName
+	}
+	namesFor := func(ids []string) []string {
+		result := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if name := names[id]; name != "" {
+				result = append(result, name)
+			}
+		}
+		return result
+	}
+	return s.Record(ctx, orderID, &actorID, models.EvtAssigneesChanged, map[string]interface{}{
+		"assignee_ids": current, "added_assignee_ids": added,
+		"added_assignee_names": namesFor(added), "removed_assignee_names": namesFor(removed),
+	})
+}
+
+func (s *EventService) AddComment(ctx context.Context, orderID, actorID, text string) (*models.OrderEvent, []string, error) {
 	event, err := s.repo.Create(ctx, orderID, &actorID, models.EvtCommentAdded, map[string]string{"text": text})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	names := parseMentionNames(text)
+	var mentionedUserIDs []string
 	if len(names) > 0 {
 		mentioned, _ := s.userRepo.FindByFullNames(ctx, names)
 		for _, u := range mentioned {
 			if u.ID == actorID {
 				continue
 			}
-			_, _ = s.repo.Create(ctx, orderID, &actorID, models.EvtUserMentioned, map[string]string{
+			_, err := s.repo.Create(ctx, orderID, &actorID, models.EvtUserMentioned, map[string]string{
 				"mentioned_user_id":   u.ID,
 				"mentioned_user_name": u.FullName,
 				"text":                text,
+				"comment_id":          event.ID,
 			})
+			if err == nil {
+				mentionedUserIDs = append(mentionedUserIDs, u.ID)
+			}
 		}
 	}
 
-	return event, nil
+	return event, mentionedUserIDs, nil
 }
 
 func (s *EventService) GetEvent(ctx context.Context, eventID string) (*models.OrderEvent, error) {

@@ -12,6 +12,7 @@ const STORAGE_KEY = 'gh-notif-prefs'
 const SYNC_EVENT = 'gh-notif-scope-change'
 
 export const DEFAULT_TYPE_PREFS: TypePrefs = {
+  order_created:       true,
   user_mentioned:      true,
   assignees_changed:   true,
   status_changed:      true,

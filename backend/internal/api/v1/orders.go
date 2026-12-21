@@ -13,6 +13,7 @@ import (
 	"github.com/company/app/backend/internal/realtime"
 	"github.com/company/app/backend/internal/repositories"
 	"github.com/company/app/backend/internal/services"
+	"github.com/company/app/backend/internal/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -259,8 +260,12 @@ func (h *OrderHandler) UpdateOrder(c *gin.Context) {
 			newDue = *req.DueDate
 		}
 		if oldDue != newDue {
+			dueTime := ""
+			if req.DueTime != nil {
+				dueTime = *req.DueTime
+			}
 			if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtDueDateChanged,
-				map[string]string{"from": oldDue, "to": newDue}); err == nil {
+				map[string]string{"from": oldDue, "to": newDue, "to_time": dueTime}); err == nil {
 				h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, id, toEventResponse(ev)))
 			}
 		}
@@ -274,26 +279,37 @@ func (h *OrderHandler) UpdateOrder(c *gin.Context) {
 		for _, v := range req.AssignedTo {
 			newSet[v] = struct{}{}
 		}
-		assigneesChanged := len(oldSet) != len(newSet)
-		if !assigneesChanged {
-			for v := range newSet {
-				if _, ok := oldSet[v]; !ok {
-					assigneesChanged = true
-					break
-				}
+		var added, removed []string
+		for _, id := range req.AssignedTo {
+			if _, exists := oldSet[id]; !exists && id != "" {
+				added = append(added, id)
 			}
 		}
-		if assigneesChanged {
-			if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtAssigneesChanged,
-				map[string]interface{}{"assignee_ids": req.AssignedTo}); err == nil {
+		for _, id := range old.AssignedTo {
+			if _, exists := newSet[id]; !exists {
+				removed = append(removed, id)
+			}
+		}
+		if len(added) > 0 || len(removed) > 0 {
+			if ev, err := h.eventService.RecordAssignmentChange(ctx, id, uid, req.AssignedTo, added, removed); err == nil {
 				h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, id, toEventResponse(ev)))
 			}
 		}
 
-		if old.OrderDescription != req.OrderDescription || old.Description != req.Description ||
-			old.CustomerName != req.CustomerName || old.ContactNumber != req.ContactNumber {
+		var changedFields []string
+		for _, field := range []struct{ name, before, after string }{
+			{"order description", old.OrderDescription, req.OrderDescription},
+			{"notes", old.Description, req.Description},
+			{"customer name", old.CustomerName, req.CustomerName},
+			{"contact number", old.ContactNumber, req.ContactNumber},
+		} {
+			if field.before != utils.Strip(field.after) {
+				changedFields = append(changedFields, field.name)
+			}
+		}
+		if len(changedFields) > 0 {
 			if ev, err := h.eventService.Record(ctx, id, &uid, models.EvtOrderUpdated,
-				map[string]string{}); err == nil {
+				map[string][]string{"changed_fields": changedFields}); err == nil {
 				h.hub.Broadcast(realtime.NewEvent(realtime.EventTimelineEvent, id, toEventResponse(ev)))
 			}
 		}
