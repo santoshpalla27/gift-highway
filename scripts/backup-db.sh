@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# PostgreSQL backup for GiftHighway — secondary R2 backup, runs every hour.
+# PostgreSQL backup for GiftHighway — secondary daily backup to Cloudflare R2.
 # Runs pg_dump inside the existing postgres container — zero extra RAM cost.
 # Off-site upload uses rclone (apt install rclone) — no AWS CLI needed.
-# S3 is the primary backup (every 5 min). R2 is secondary (every hour).
+# S3 is the primary backup and R2 is the secondary backup. Each runs daily.
 set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────

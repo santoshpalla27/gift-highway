@@ -8,6 +8,19 @@ import (
 	"time"
 )
 
+func TestBackupScheduleUsesConfiguredInterval(t *testing.T) {
+	const name = "TEST_MONITOR_BACKUP_INTERVAL"
+	t.Setenv(name, "")
+	if interval := backupInterval(name); interval != 24*time.Hour {
+		t.Fatalf("default interval got %s, want 24h", interval)
+	}
+	t.Setenv(name, "36h")
+	status := BackupStatus{LastOK: 100}.withInterval(backupInterval(name))
+	if status.Interval != 36*3600 || status.NextDue != 100+36*3600 {
+		t.Fatalf("unexpected backup schedule: %+v", status)
+	}
+}
+
 func TestBackupStatusSeparatesLocalDumpFromOffsiteUpload(t *testing.T) {
 	const start = "Starting S3 backup"
 	const verified = "Local backup verified: app_s3_fixture.sql.gz"

@@ -66,26 +66,41 @@ EOF
 echo "Log rotation: /etc/logrotate.d/app-backup (weekly, 4 weeks)"
 
 # ── Cron jobs ─────────────────────────────────────────────────────────────────
-# R2 backup: every hour (secondary)
-CRON_R2="0 * * * * $BACKUP_SCRIPT"
-# S3 backup: every 5 minutes (primary — 5-min RPO)
-CRON_S3="*/5 * * * * $S3_BACKUP_SCRIPT"
-
-CURRENT_CRON=$(crontab -l 2>/dev/null || true)
-
-if echo "$CURRENT_CRON" | grep -qF "$BACKUP_SCRIPT"; then
-  echo "R2 cron job already installed — no changes made."
-else
-  (echo "$CURRENT_CRON"; echo "$CRON_R2") | crontab -
-  echo "R2 cron job installed: every hour"
+# Stagger daily runs using the server's cron timezone.
+if ! CURRENT_CRON=$(LC_ALL=C crontab -l 2>&1); then
+  if [[ "$CURRENT_CRON" == 'no crontab for '* ]]; then
+    CURRENT_CRON=
+  else
+    printf 'Could not read existing crontab: %s\n' "$CURRENT_CRON" >&2
+    exit 1
+  fi
 fi
 
-if echo "$CURRENT_CRON" | grep -qF "$S3_BACKUP_SCRIPT"; then
-  echo "S3 cron job already installed — no changes made."
-else
-  (crontab -l 2>/dev/null; echo "$CRON_S3") | crontab -
-  echo "S3 cron job installed: every 5 minutes (primary backup)"
-fi
+# Replace the exact direct commands installed by previous versions and our
+# tagged jobs. Keep unrelated cron entries and install both schedules at once.
+PRESERVED_CRON=$(
+  printf '%s\n' "$CURRENT_CRON" |
+    BACKUP_SCRIPT="$BACKUP_SCRIPT" S3_BACKUP_SCRIPT="$S3_BACKUP_SCRIPT" awk '
+      / # gift-highway-backup-(r2|s3)$/ { next }
+      /^[[:space:]]*[^#[:space:]]/ {
+        command = $0
+        sub(/^[[:space:]]*/, "", command)
+        for (i = 0; i < 5 && sub(/^[^[:space:]]+[[:space:]]+/, "", command); i++) {}
+        sub(/[[:space:]]+$/, "", command)
+        if (i == 5 && (command == ENVIRON["BACKUP_SCRIPT"] || command == ENVIRON["S3_BACKUP_SCRIPT"])) next
+      }
+      { print }
+    '
+)
+
+{
+  if [ -n "$PRESERVED_CRON" ]; then printf '%s\n' "$PRESERVED_CRON"; fi
+  printf '0 2 * * * "%s" # gift-highway-backup-s3\n' "$S3_BACKUP_SCRIPT"
+  printf '0 3 * * * "%s" # gift-highway-backup-r2\n' "$BACKUP_SCRIPT"
+} | crontab -
+
+echo "S3 cron job installed: daily at 02:00"
+echo "R2 cron job installed: daily at 03:00"
 
 echo ""
 echo "Done. Useful commands:"

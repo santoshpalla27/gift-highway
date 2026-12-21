@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore a GiftHighway backup from AWS S3 (primary backup — 5-min cadence).
+# Restore a GiftHighway backup from AWS S3 (primary daily backup).
 # Usage:
 #   ./restore-from-s3.sh              — fetches the latest backup from S3 and restores
 #   ./restore-from-s3.sh <file.sql.gz> — restores a specific local backup file

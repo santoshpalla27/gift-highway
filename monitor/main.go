@@ -9,10 +9,24 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 //go:embed static
 var staticFiles embed.FS
+
+var (
+	systemSnapshot    = snapshot[*SystemStats]{interval: 5 * time.Second, collect: collectSystem}
+	containerSnapshot = snapshot[[]ContainerStat]{interval: 5 * time.Second, collect: collectContainers}
+	volumeSnapshot    = snapshot[[]VolumeStat]{interval: time.Minute, collect: collectVolumes}
+	errorSnapshot     = snapshot[ErrorScan]{interval: 30 * time.Second, collect: collectErrors}
+	r2BackupSnapshot  = snapshot[*BackupStatus]{interval: 30 * time.Second, collect: func() (*BackupStatus, error) {
+		return collectBackupStatus(backupLogPath)
+	}}
+	s3BackupSnapshot = snapshot[*BackupStatus]{interval: 30 * time.Second, collect: func() (*BackupStatus, error) {
+		return collectBackupStatus(s3BackupLogPath)
+	}}
+)
 
 func main() {
 	port := os.Getenv("PORT")
@@ -44,39 +58,35 @@ func main() {
 }
 
 func handleSystem(w http.ResponseWriter, r *http.Request) {
-	stats, err := collectSystem()
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
-		return
+	if stats, ok := snapshotResponse(w, r, &systemSnapshot); ok {
+		respond(w, stats)
 	}
-	respond(w, stats)
 }
 
 func handleContainers(w http.ResponseWriter, r *http.Request) {
-	list, err := collectContainers()
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
-		return
+	if list, ok := snapshotResponse(w, r, &containerSnapshot); ok {
+		respond(w, list)
 	}
-	respond(w, list)
 }
 
 func handleVolumes(w http.ResponseWriter, r *http.Request) {
-	list, err := collectVolumes()
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
-		return
+	if list, ok := snapshotResponse(w, r, &volumeSnapshot); ok {
+		respond(w, list)
 	}
-	respond(w, list)
 }
 
 func handleErrors(w http.ResponseWriter, r *http.Request) {
-	lines, err := collectErrors()
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
+	scan, ok := snapshotResponse(w, r, &errorSnapshot)
+	if !ok {
 		return
 	}
-	respond(w, lines)
+	if r.URL.Query().Get("details") == "1" {
+		respond(w, scan)
+	} else if len(scan.Unavailable) > 0 {
+		jsonError(w, http.StatusServiceUnavailable, fmt.Errorf("log scan incomplete for %d containers", len(scan.Unavailable)))
+	} else {
+		respond(w, scan.Lines)
+	}
 }
 
 func handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +95,7 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, fmt.Errorf("missing container id"))
 		return
 	}
-	lines, err := fetchLogs(id, 300)
+	lines, err := fetchLogs(r.Context(), id, 300)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, err)
 		return
@@ -94,12 +104,9 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleBackup(w http.ResponseWriter, r *http.Request) {
-	status, err := collectBackupStatus(backupLogPath)
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
-		return
+	if status, ok := snapshotResponse(w, r, &r2BackupSnapshot); ok {
+		respond(w, status.withInterval(r2BackupInterval))
 	}
-	respond(w, status)
 }
 
 func handleBackupLogs(w http.ResponseWriter, r *http.Request) {
@@ -112,12 +119,9 @@ func handleBackupLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleS3Backup(w http.ResponseWriter, r *http.Request) {
-	status, err := collectBackupStatus(s3BackupLogPath)
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, err)
-		return
+	if status, ok := snapshotResponse(w, r, &s3BackupSnapshot); ok {
+		respond(w, status.withInterval(s3BackupInterval))
 	}
-	respond(w, status)
 }
 
 func handleS3BackupLogs(w http.ResponseWriter, r *http.Request) {

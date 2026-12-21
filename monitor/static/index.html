@@ -31,6 +31,7 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 .header-right { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .refresh-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
 .refresh-dot.loading { background: var(--yellow); animation: blink 0.8s ease infinite; }
+.refresh-dot.degraded { background: var(--yellow); }
 @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 
 /* ── Layout ── */
@@ -122,7 +123,7 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
   </div>
   <div class="header-right">
     <span class="refresh-dot" id="dot"></span>
-    <span id="updated">connecting…</span>
+    <span id="updated" role="status">Connecting…</span>
   </div>
 </div>
 
@@ -162,6 +163,8 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
       <div class="card-value" id="backup-val">—</div>
       <div class="card-sub" id="backup-sub">&nbsp;</div>
       <div class="card-sub" id="backup-local">&nbsp;</div>
+      <div class="card-sub" id="backup-due">&nbsp;</div>
+      <div class="card-sub" id="backup-status"></div>
       <div class="bar"><div class="bar-fill ok" id="backup-bar" style="width:0%"></div></div>
       <div style="margin-top:12px"><button class="log-btn" onclick="openBackupLogs()" style="font-size:11px;padding:3px 10px">View Log</button></div>
     </div>
@@ -170,6 +173,8 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
       <div class="card-value" id="s3backup-val">—</div>
       <div class="card-sub" id="s3backup-sub">&nbsp;</div>
       <div class="card-sub" id="s3backup-local">&nbsp;</div>
+      <div class="card-sub" id="s3backup-due">&nbsp;</div>
+      <div class="card-sub" id="s3backup-status"></div>
       <div class="bar"><div class="bar-fill ok" id="s3backup-bar" style="width:0%"></div></div>
       <div style="margin-top:12px"><button class="log-btn" onclick="openS3BackupLogs()" style="font-size:11px;padding:3px 10px">View Log</button></div>
     </div>
@@ -179,6 +184,7 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
   <div class="section-head">
     <span class="section-title">Containers</span>
     <span class="container-count" id="container-count"></span>
+    <span class="container-count" id="containers-status"></span>
   </div>
   <div class="table-wrap">
     <table>
@@ -204,6 +210,7 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
   <div class="section-head" style="margin-top:28px">
     <span class="section-title">Volumes</span>
     <span class="container-count" id="volume-count"></span>
+    <span class="container-count" id="volumes-status"></span>
   </div>
   <div class="table-wrap">
     <table>
@@ -225,6 +232,7 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
     <span class="section-title">Container Errors</span>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <span class="container-count" id="error-count"></span>
+      <span class="container-count" id="errors-status"></span>
       <select id="error-filter" onchange="renderErrors()" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:5px;font-size:12px;cursor:pointer;">
         <option value="">All Containers</option>
       </select>
@@ -269,7 +277,6 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
 
 let currentLogId = null;
 let currentLogLines = [];
-let allContainers = [];
 
 // ── Time helper ────────────────────────────────────────────────────────────
 function timeAgo(secs) {
@@ -300,50 +307,108 @@ function setBar(id, p) {
   el.className = 'bar-fill ' + barClass(p);
 }
 
+const lastSamples = new Map();
+const panelProblems = new Map();
+const sampleTime = timestamp => new Date(timestamp * 1000).toLocaleTimeString();
+let lastDashboardUpdate = 0;
+
+function panelNotice(panel, message) {
+  if (message) panelProblems.set(panel, message);
+  else panelProblems.delete(panel);
+  const notice = document.getElementById(panel + '-status');
+  if (notice) notice.textContent = message;
+  const updated = document.getElementById('updated');
+  document.getElementById('dot').classList.toggle('degraded', panelProblems.size > 0);
+  updated.textContent = panelProblems.size
+    ? [panelProblems.get('system'), panelProblems.size === 1 ? '1 section needs attention' : `${panelProblems.size} sections need attention`].filter(Boolean).join(' · ')
+    : lastDashboardUpdate ? 'Updated ' + sampleTime(lastDashboardUpdate) : 'Connecting…';
+}
+
+async function loadPanel(panel, url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const sampledAt = Number(response.headers.get('X-Monitor-Sampled-At'));
+    if (sampledAt) {
+      lastSamples.set(panel, sampledAt);
+      if (panel === 'system' || panel === 'containers') {
+        lastDashboardUpdate = Math.max(lastDashboardUpdate, sampledAt);
+      }
+    }
+    return {
+      data,
+      notice: response.headers.get('X-Monitor-State') === 'stale' && sampledAt
+        ? 'Stale · last collected ' + sampleTime(sampledAt)
+        : '',
+    };
+  } catch (error) {
+    const at = lastSamples.get(panel);
+    panelNotice(panel, at ? 'Stale · last collected ' + sampleTime(at) : 'Unavailable');
+    console.error(`Could not refresh ${panel}`, error);
+    return null;
+  }
+}
+
 // ── System stats ───────────────────────────────────────────────────────────
 async function fetchSystem() {
-  const d = await fetch('/api/system').then(r => r.json());
+  const sample = await loadPanel('system', '/api/system');
+  if (!sample) return;
+  const d = sample.data;
+  const unavailable = new Set(d.unavailable || []);
+  const metric = (key, value, id = key) => document.getElementById(id + '-val').textContent =
+    unavailable.has(key) ? 'Unavailable' : value;
 
   document.getElementById('hostname').textContent = d.hostname || 'server';
-  document.getElementById('uptime').textContent = uptime(d.uptime);
-  document.getElementById('load').textContent = `${d.load.load1} · ${d.load.load5} · ${d.load.load15}`;
-  document.getElementById('cores').textContent = d.cpu.cores;
+  document.getElementById('uptime').textContent = unavailable.has('host') ? 'Uptime unavailable' : uptime(d.uptime);
+  document.getElementById('load').textContent = unavailable.has('load') ? 'Load unavailable' : `${d.load.load1} · ${d.load.load5} · ${d.load.load15}`;
+  document.getElementById('cores').textContent = unavailable.has('cores') ? '—' : d.cpu.cores;
   document.getElementById('cpu-cores-label').style.display = '';
 
-  document.getElementById('cpu-val').textContent = pct(d.cpu.percent);
-  document.getElementById('cpu-sub').textContent = d.cpu.cores + ' cores';
+  metric('cpu', pct(d.cpu.percent));
+  document.getElementById('cpu-sub').textContent = unavailable.has('cores') ? 'Core count unavailable' : d.cpu.cores + ' cores';
   setBar('cpu-bar', d.cpu.percent);
 
-  document.getElementById('mem-val').textContent = pct(d.memory.percent);
-  document.getElementById('mem-sub').textContent = B(d.memory.used) + ' / ' + B(d.memory.total);
+  metric('memory', pct(d.memory.percent), 'mem');
+  document.getElementById('mem-sub').textContent = unavailable.has('memory') ? '' : B(d.memory.used) + ' / ' + B(d.memory.total);
   setBar('mem-bar', d.memory.percent);
 
-  document.getElementById('disk-val').textContent = pct(d.disk.percent);
-  document.getElementById('disk-sub').textContent = B(d.disk.used) + ' / ' + B(d.disk.total);
+  metric('disk', pct(d.disk.percent));
+  document.getElementById('disk-sub').textContent = unavailable.has('disk') ? '' : B(d.disk.used) + ' / ' + B(d.disk.total);
   setBar('disk-bar', d.disk.percent);
 
-  document.getElementById('net-val').textContent = B(d.network.bytes_recv + d.network.bytes_sent);
-  document.getElementById('net-rx').textContent = B(d.network.bytes_recv) + ' recv';
-  document.getElementById('net-tx').textContent = B(d.network.bytes_sent) + ' sent';
+  metric('network', B(d.network.bytes_recv + d.network.bytes_sent), 'net');
+  document.getElementById('net-rx').textContent = unavailable.has('network') ? '' : B(d.network.bytes_recv) + ' recv';
+  document.getElementById('net-tx').textContent = unavailable.has('network') ? '' : B(d.network.bytes_sent) + ' sent';
+  panelNotice('system', [sample.notice, unavailable.size ? 'System metrics incomplete' : ''].filter(Boolean).join(' · '));
 }
 
 // ── Container stats ────────────────────────────────────────────────────────
 async function fetchContainers() {
-  const list = await fetch('/api/containers').then(r => r.json());
+  const sample = await loadPanel('containers', '/api/containers');
+  if (!sample) {
+    if (!lastSamples.has('containers')) {
+      document.getElementById('tbody').innerHTML = '<tr><td colspan="8" class="empty">Container list unavailable</td></tr>';
+    }
+    return;
+  }
+  const list = sample.data;
 
   list.sort((a, b) => {
     const rank = { running: 0, restarting: 1, paused: 2, created: 3, exited: 4, dead: 5 };
     const ra = rank[a.state] ?? 9, rb = rank[b.state] ?? 9;
     return ra !== rb ? ra - rb : a.name.localeCompare(b.name);
   });
-  allContainers = list;
-
   const running = list.filter(c => c.state === 'running').length;
+  const missing = list.filter(c => c.stats_unavailable).length;
+  panelNotice('containers', [
+    sample.notice, missing ? `Metrics unavailable for ${missing} running container(s)` : '',
+  ].filter(Boolean).join(' · '));
   document.getElementById('container-count').textContent =
     `${running} running · ${list.length - running} stopped`;
 
   if (!list.length) {
-    document.getElementById('tbody').innerHTML = '<tr><td colspan="7" class="empty">No containers found</td></tr>';
+    document.getElementById('tbody').innerHTML = '<tr><td colspan="8" class="empty">No containers found</td></tr>';
     return;
   }
 
@@ -353,27 +418,29 @@ async function fetchContainers() {
     const badge = health === 'health: starting' ? 'starting' : health || c.state;
     const img = c.image.length > 36 ? c.image.slice(0, 36) + '…' : c.image;
 
-    const cpuCell = on
+    const hasStats = on && !c.stats_unavailable;
+    const missingCell = `<span style="color:var(--muted)">${on ? 'Unavailable' : '—'}</span>`;
+    const cpuCell = hasStats
       ? `<div class="mini">
            <span class="mini-label">${pct(c.cpu_percent)}</span>
            <div class="bar"><div class="bar-fill ${barClass(c.cpu_percent)}" style="width:${Math.min(c.cpu_percent,100)}%"></div></div>
          </div>`
-      : `<span style="color:var(--muted)">—</span>`;
+      : missingCell;
 
-    const memCell = on
+    const memCell = hasStats
       ? `<div class="mini">
            <span class="mini-label" style="min-width:56px">${B(c.mem_used)}</span>
            <div class="bar"><div class="bar-fill ${barClass(c.mem_percent)}" style="width:${Math.min(c.mem_percent,100)}%"></div></div>
          </div>`
-      : `<span style="color:var(--muted)">—</span>`;
+      : missingCell;
 
-    const netCell = on
+    const netCell = hasStats
       ? `<span style="color:var(--muted);font-size:12px">↓${B(c.net_rx)} ↑${B(c.net_tx)}</span>`
-      : `<span style="color:var(--muted)">—</span>`;
+      : missingCell;
 
-    const diskCell = on
+    const diskCell = hasStats
       ? `<span style="color:var(--muted);font-size:12px">R ${B(c.disk_read)}<br>W ${B(c.disk_write)}</span>`
-      : `<span style="color:var(--muted)">—</span>`;
+      : missingCell;
 
     return `<tr>
       <td class="name-cell"><strong>${c.name}</strong><span>${c.id}</span></td>
@@ -390,7 +457,15 @@ async function fetchContainers() {
 
 // ── Volume stats ───────────────────────────────────────────────────────────
 async function fetchVolumes() {
-  const list = await fetch('/api/volumes').then(r => r.json());
+  const sample = await loadPanel('volumes', '/api/volumes');
+  if (!sample) {
+    if (!lastSamples.has('volumes')) {
+      document.getElementById('vbody').innerHTML = '<tr><td colspan="3" class="empty">Volume list unavailable</td></tr>';
+    }
+    return;
+  }
+  const list = sample.data;
+  panelNotice('volumes', sample.notice);
   
   if (!list || !list.length) {
     document.getElementById('vbody').innerHTML = '<tr><td colspan="3" class="empty">No volumes found</td></tr>';
@@ -406,7 +481,7 @@ async function fetchVolumes() {
     const sizeStr = (v.size === undefined || v.size < 0) ? 'Unknown' : B(v.size);
     return `<tr>
       <td class="name-cell"><strong>${v.name}</strong></td>
-      <td style="color:var(--muted)">${v.links}</td>
+      <td style="color:var(--muted)">${v.links < 0 ? 'Unknown' : v.links}</td>
       <td><strong>${sizeStr}</strong></td>
     </tr>`;
   }).join('');
@@ -415,6 +490,8 @@ async function fetchVolumes() {
 // ── Error logs ─────────────────────────────────────────────────────────────
 let allErrors = [];
 let errorRefreshInFlight;
+let errorScanNotice = '';
+const escapeText = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function clearErrors() {
   allErrors = [];
@@ -428,10 +505,7 @@ async function refreshErrors() {
   btn.textContent = '↺ Loading…';
   btn.disabled = true;
   try {
-    await fetchErrorsOnce();
-  } catch (error) {
-    document.getElementById('error-count').textContent = 'Could not refresh errors';
-    console.error(error);
+    await fetchErrorsOnce(true);
   } finally {
     btn.textContent = '↺ Refresh';
     btn.disabled = false;
@@ -445,78 +519,91 @@ function renderErrors() {
 
   const countEl = document.getElementById('error-count');
   if (!filtered.length) {
-    countEl.textContent = selected ? '0 errors in this container' : '0 errors';
-    tbody.innerHTML = `<tr><td colspan="3" class="empty" style="color:var(--green)">✓ No errors found${selected ? ' in ' + selected : ''}</td></tr>`;
+    countEl.textContent = errorScanNotice ? '' : '0 errors';
+    const message = errorScanNotice
+      ? 'No errors to display from available logs'
+      : '✓ No errors found in scanned logs';
+    tbody.innerHTML = `<tr><td colspan="3" class="empty"${errorScanNotice ? '' : ' style="color:var(--green)"'}>${message}</td></tr>`;
     return;
   }
-  countEl.innerHTML = `<span class="error-badge">${filtered.length} error${filtered.length !== 1 ? 's' : ''}${selected ? ' in ' + selected : ''}</span>`;
+  countEl.innerHTML = `<span class="error-badge">${filtered.length} error${filtered.length !== 1 ? 's' : ''}</span>`;
 
   tbody.innerHTML = filtered.slice(-200).reverse().map(e => {
     const tsMatch = e.line.match(/^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\s*/);
     const ts = tsMatch ? new Date(tsMatch[1]).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
     const msg = tsMatch ? e.line.slice(tsMatch[0].length) : e.line;
     return `<tr>
-      <td class="error-container">${e.container_name}</td>
+      <td class="error-container">${escapeText(e.container_name)}</td>
       <td class="error-ts">${ts}</td>
-      <td class="error-line">${msg.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</td>
+      <td class="error-line">${escapeText(msg)}</td>
     </tr>`;
   }).join('');
 }
 
-function fetchErrorsOnce() {
-  errorRefreshInFlight ??= fetchErrors().finally(() => { errorRefreshInFlight = undefined; });
+function fetchErrorsOnce(refresh = false) {
+  errorRefreshInFlight ??= fetchErrors(refresh).finally(() => { errorRefreshInFlight = undefined; });
   return errorRefreshInFlight;
 }
 
-async function fetchErrors() {
-  const response = await fetch('/api/errors');
-  if (!response.ok) throw new Error(`Could not load errors (HTTP ${response.status})`);
-  const list = await response.json();
-  allErrors = list || [];
+async function fetchErrors(refresh) {
+  const sample = await loadPanel('errors', '/api/errors?details=1' + (refresh ? '&refresh=1' : ''));
+  if (!sample) {
+    errorScanNotice = 'Logs unavailable';
+    renderErrors();
+    return;
+  }
+  const { lines, containers, unavailable } = sample.data;
+  allErrors = lines;
+  const failed = new Set(unavailable);
+  const scanTime = lastSamples.get('errors');
+  errorScanNotice = [
+    sample.notice,
+    unavailable.length ? 'Incomplete scan · Logs unavailable for ' + unavailable.join(', ') : '',
+  ].filter(Boolean).join(' · ');
+  panelNotice('errors', errorScanNotice);
+  if (scanTime && !sample.notice) {
+    document.getElementById('errors-status').textContent =
+      [errorScanNotice, 'Last scanned ' + sampleTime(scanTime)].filter(Boolean).join(' · ');
+  }
 
   // Build dropdown from ALL containers (not just those with errors)
   const sel = document.getElementById('error-filter');
   const prev = sel.value;
-  const names = allContainers.length
-    ? allContainers.map(c => c.name).sort()
-    : [...new Set(allErrors.map(e => e.container_name))].sort();
-  sel.innerHTML = '<option value="">All Containers</option>' +
-    names.map(n => {
-      const count = allErrors.filter(e => e.container_name === n).length;
-      const label = count > 0 ? `${n} (${count})` : n;
-      return `<option value="${n}"${n === prev ? ' selected' : ''}>${label}</option>`;
-    }).join('');
+  const counts = new Map();
+  for (const e of allErrors) counts.set(e.container_name, (counts.get(e.container_name) || 0) + 1);
+  sel.replaceChildren(new Option('All Containers', ''));
+  for (const name of containers.sort()) {
+    const count = counts.get(name);
+    const suffix = failed.has(name) ? ' (logs unavailable)' : count ? ` (${count})` : '';
+    sel.add(new Option(name + suffix, name, false, name === prev));
+  }
 
   renderErrors();
 }
 
 // ── Backup status ──────────────────────────────────────────────────────────
 function fetchBackup() {
-  return fetchBackupStatus('/api/backup', 'backup', 2 * 3600, 3 * 3600);
+  return fetchBackupStatus('/api/backup', 'backup');
 }
 
 function fetchS3Backup() {
-  return fetchBackupStatus('/api/backup/s3', 's3backup', 15 * 60, 30 * 60);
+  return fetchBackupStatus('/api/backup/s3', 's3backup');
 }
 
-async function fetchBackupStatus(url, prefix, warnAfter, criticalAfter) {
-  const res = await fetch(url);
-  const d = await res.json();
+async function fetchBackupStatus(url, prefix) {
+  const sample = await loadPanel(prefix, url);
   const value = document.getElementById(prefix + '-val');
   const upload = document.getElementById(prefix + '-sub');
   const local = document.getElementById(prefix + '-local');
+  const due = document.getElementById(prefix + '-due');
   const bar = document.getElementById(prefix + '-bar');
-  document.getElementById(prefix + '-label').title = d.log_path ? 'Log: ' + d.log_path : '';
-
-  if (!res.ok || d.error) {
-    value.textContent = 'Status unavailable';
-    value.style.color = 'var(--red)';
-    upload.textContent = d.error || 'Could not read backup status';
-    local.textContent = '';
-    bar.style.width = '100%';
-    bar.className = 'bar-fill crit';
+  if (!sample) {
+    if (!lastSamples.has(prefix)) value.textContent = 'Status unavailable';
     return;
   }
+  const d = sample.data;
+  panelNotice(prefix, sample.notice);
+  document.getElementById(prefix + '-label').title = d.log_path ? 'Log: ' + d.log_path : '';
 
   const date = timestamp => new Date(timestamp * 1000).toLocaleString();
   const localState = {
@@ -529,14 +616,25 @@ async function fetchBackupStatus(url, prefix, warnAfter, criticalAfter) {
   local.textContent = localState + (d.last_local_ok ? ' · Last saved ' + date(d.last_local_ok) : '');
   local.style.color = d.local_status === 'failed' ? 'var(--red)' : 'var(--muted)';
   upload.textContent = d.last_ok ? 'Last uploaded ' + date(d.last_ok) : 'No successful upload recorded';
+  const interval = d.interval_seconds;
+  const now = Math.floor(Date.now() / 1000);
+  const overdue = d.next_due > 0 && now >= d.next_due;
+  due.textContent = d.next_due
+    ? (overdue ? 'Upload was due ' : 'Next upload due by ') + date(d.next_due)
+    : 'Expected every ' + [
+      Math.floor(interval / 3600) ? Math.floor(interval / 3600) + 'h' : '',
+      Math.floor(interval % 3600 / 60) ? Math.floor(interval % 3600 / 60) + 'm' : '',
+      interval % 60 ? interval % 60 + 's' : '',
+    ].filter(Boolean).join(' ');
+  due.style.color = overdue ? 'var(--red)' : 'var(--muted)';
 
   if (d.status === 'ok' && d.last_ok) {
-    const age = Math.max(0, Math.floor(Date.now() / 1000) - d.last_ok);
-    const severity = age < warnAfter ? 'ok' : age < criticalAfter ? 'warn' : 'crit';
+    const age = Math.max(0, now - d.last_ok);
+    const severity = overdue ? 'crit' : age >= interval * 0.9 ? 'warn' : 'ok';
     value.textContent = severity === 'crit' ? 'Upload overdue' : 'Uploaded ' + timeAgo(age);
     value.style.color = { ok: 'var(--green)', warn: 'var(--yellow)', crit: 'var(--red)' }[severity];
     bar.className = 'bar-fill ' + severity;
-    bar.style.width = Math.min(age / criticalAfter * 100, 100) + '%';
+    bar.style.width = Math.min(age / interval * 100, 100) + '%';
     return;
   }
 
@@ -555,24 +653,22 @@ async function fetchBackupStatus(url, prefix, warnAfter, criticalAfter) {
 }
 
 // ── Refresh loop ───────────────────────────────────────────────────────────
-async function refresh() {
-  document.getElementById('dot').classList.add('loading');
+async function poll(task, delay) {
   try {
-    const results = await Promise.allSettled([fetchSystem(), fetchContainers(), fetchVolumes(), fetchBackup(), fetchS3Backup()]);
-    await fetchErrorsOnce(); // after fetchContainers so allContainers is populated
-    const failure = results.find(result => result.status === 'rejected');
-    if (failure) throw failure.reason;
-    document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+    await task();
   } catch (e) {
-    document.getElementById('updated').textContent = 'Error — retrying…';
     console.error(e);
   } finally {
-    document.getElementById('dot').classList.remove('loading');
-    setTimeout(refresh, 5000);
+    setTimeout(() => poll(task, delay), delay);
   }
 }
 
-refresh();
+poll(fetchSystem, 5000);
+poll(fetchContainers, 5000);
+poll(fetchVolumes, 60000);
+poll(fetchBackup, 30000);
+poll(fetchS3Backup, 30000);
+poll(fetchErrorsOnce, 30000);
 
 // ── Log modal ──────────────────────────────────────────────────────────────
 async function openLogs(id, name) {

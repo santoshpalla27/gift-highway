@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"log"
 	"os"
 	"regexp"
 	"strings"
@@ -22,6 +23,22 @@ var backupLogFallbacks = map[string]string{
 
 var logTsRe = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\]`)
 
+var (
+	r2BackupInterval = backupInterval("MONITOR_R2_BACKUP_INTERVAL")
+	s3BackupInterval = backupInterval("MONITOR_S3_BACKUP_INTERVAL")
+)
+
+func backupInterval(name string) time.Duration {
+	const daily = 24 * time.Hour
+	if value := os.Getenv(name); value != "" {
+		if duration, err := time.ParseDuration(value); err == nil && duration >= time.Second {
+			return duration
+		}
+		log.Printf("invalid %s, using %s", name, daily)
+	}
+	return daily
+}
+
 type BackupStatus struct {
 	Status      string `json:"status"`        // Off-site upload status.
 	LastRun     int64  `json:"last_run"`      // Unix time of the last attempt.
@@ -29,6 +46,16 @@ type BackupStatus struct {
 	LocalStatus string `json:"local_status"`  // Local dump status.
 	LastLocalOK int64  `json:"last_local_ok"` // Unix time of the last completed dump.
 	LogPath     string `json:"log_path"`
+	Interval    int64  `json:"interval_seconds"`
+	NextDue     int64  `json:"next_due"`
+}
+
+func (s BackupStatus) withInterval(interval time.Duration) BackupStatus {
+	s.Interval = int64(interval / time.Second)
+	if s.LastOK > 0 {
+		s.NextDue = s.LastOK + s.Interval
+	}
+	return s
 }
 
 // resolveLogPath returns the best available log file path.

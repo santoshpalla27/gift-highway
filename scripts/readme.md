@@ -18,8 +18,11 @@ Both restore scripts validate backups before the database replacement step.
 The monitor shows the last completed local dump and the last successful S3 or
 R2 upload separately. A failed upload keeps the verified local file and makes
 the backup command exit with an error. Missing off-site settings are reported
-as a skipped upload. Run the updated cron setup to apply the log rotation
-change that keeps the monitor's mounted log files current.
+as a skipped upload. Rerun `sudo ./setup-backup-cron.sh` to replace the existing
+backup jobs with daily S3 at 02:00 and R2 at 03:00 in the server's cron timezone.
+The setup also configures log rotation. If the cron schedule is customized,
+set `MONITOR_S3_BACKUP_INTERVAL` and `MONITOR_R2_BACKUP_INTERVAL` to match.
+The dashboard estimates the next due time from the last successful upload.
 
 ====
 
@@ -109,8 +112,8 @@ Log file: /var/log/app-backup.log
 Log file: /var/log/app-backup-s3.log
 Backup dir: /var/backups/app
 Log rotation: /etc/logrotate.d/app-backup (weekly, 4 weeks)
-R2 cron job installed: every hour
-S3 cron job installed: every 5 minutes (primary backup)
+S3 cron job installed: daily at 02:00
+R2 cron job installed: daily at 03:00
 
 Done. Useful commands:
 Test R2 backup: sudo /home/ubuntu/gift-highway/scripts/backup-db.sh
@@ -124,6 +127,6 @@ ubuntu@ip-172-26-9-55:~/gift-highway/scripts$
 The only real disaster scenarios for your setup are:
 
 Entire server dies → spin up new server, run docker compose up -d + restore-from-s3.sh → back in 15 min
-Data corruption → run restore-from-s3.sh → back in 5 min, max 5 min data loss
+Data corruption → restore from the last verified backup. With daily backups, this can lose up to 24 hours of changes when the scheduled upload succeeds each day.
 Container crashes → Docker auto-restarts it, you don't even notice
 Everything else (code bugs, bad deploys, network blips) is handled at the app level, not infrastructure. You're well covered.

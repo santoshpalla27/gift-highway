@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# PostgreSQL backup for GiftHighway — primary off-site backup to AWS S3, runs every 5 minutes.
+# PostgreSQL backup for GiftHighway — primary daily backup to AWS S3.
 # Runs pg_dump inside the existing postgres container — zero extra RAM cost.
 # Upload uses rclone (apt install rclone) — no AWS CLI needed.
-# R2 is the secondary hourly backup. S3 is primary (5-min cadence = 5-min RPO).
+# R2 is the secondary backup. Each destination runs daily.
 set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────
 LOG=/var/log/app-backup-s3.log
 BACKUP_DIR=/var/backups/app
-KEEP_DAYS=1           # keep 1 day of local S3 backups (288 files/day at 5-min cadence)
+KEEP_DAYS=1           # local S3 backup retention in days
 CONTAINER=app-postgres
 LOCK_FILE=/tmp/app-backup-s3.lock
 

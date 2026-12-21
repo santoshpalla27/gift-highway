@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -77,20 +78,21 @@ type dockerStats struct {
 // ── Public API ───────────────────────────────────────────────────────────────
 
 type ContainerStat struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Image      string  `json:"image"`
-	State      string  `json:"state"`
-	Status     string  `json:"status"`
-	CPUPercent float64 `json:"cpu_percent"`
-	MemUsed    uint64  `json:"mem_used"`
-	MemLimit   uint64  `json:"mem_limit"`
-	MemPercent float64 `json:"mem_percent"`
-	DiskRead   uint64  `json:"disk_read"`
-	DiskWrite  uint64  `json:"disk_write"`
-	NetRx      uint64  `json:"net_rx"`
-	NetTx      uint64  `json:"net_tx"`
-	Created    int64   `json:"created"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Image            string  `json:"image"`
+	State            string  `json:"state"`
+	Status           string  `json:"status"`
+	CPUPercent       float64 `json:"cpu_percent"`
+	MemUsed          uint64  `json:"mem_used"`
+	MemLimit         uint64  `json:"mem_limit"`
+	MemPercent       float64 `json:"mem_percent"`
+	DiskRead         uint64  `json:"disk_read"`
+	DiskWrite        uint64  `json:"disk_write"`
+	NetRx            uint64  `json:"net_rx"`
+	NetTx            uint64  `json:"net_tx"`
+	Created          int64   `json:"created"`
+	StatsUnavailable bool    `json:"stats_unavailable,omitempty"`
 }
 
 type VolumeStat struct {
@@ -100,9 +102,9 @@ type VolumeStat struct {
 }
 
 func collectVolumes() ([]VolumeStat, error) {
-	cli := dockerClient()
-
-	resp, err := cli.Get(dockerAPI + "/system/df")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := dockerGet(ctx, "/system/df")
 	if err != nil {
 		return nil, err
 	}
@@ -111,9 +113,9 @@ func collectVolumes() ([]VolumeStat, error) {
 	var state struct {
 		Volumes []struct {
 			Name      string `json:"Name"`
-			UsageData struct {
-				RefCount int   `json:"RefCount"`
-				Size     int64 `json:"Size"`
+			UsageData *struct {
+				RefCount *int   `json:"RefCount"`
+				Size     *int64 `json:"Size"`
 			} `json:"UsageData"`
 		} `json:"Volumes"`
 	}
@@ -123,43 +125,44 @@ func collectVolumes() ([]VolumeStat, error) {
 
 	out := make([]VolumeStat, 0, len(state.Volumes))
 	for _, v := range state.Volumes {
-		out = append(out, VolumeStat{
-			Name:  v.Name,
-			Links: v.UsageData.RefCount,
-			Size:  v.UsageData.Size,
-		})
+		stat := VolumeStat{Name: v.Name, Links: -1, Size: -1}
+		if v.UsageData != nil {
+			if v.UsageData.RefCount != nil {
+				stat.Links = *v.UsageData.RefCount
+			}
+			if v.UsageData.Size != nil {
+				stat.Size = *v.UsageData.Size
+			}
+		}
+		out = append(out, stat)
 	}
 	return out, nil
 }
 
 func collectContainers() ([]ContainerStat, error) {
-	cli := dockerClient()
-
-	resp, err := cli.Get(dockerAPI + "/containers/json?all=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	list, err := listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
-	var list []dockerContainer
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return nil, err
-	}
-
-	out := make([]ContainerStat, 0, len(list))
-	for _, c := range list {
+	out := make([]ContainerStat, len(list))
+	forEachContainer(len(list), func(i int) {
+		c := list[i]
 		cs := ContainerStat{
-			ID:      c.ID[:12],
+			ID:      c.shortID(),
+			Name:    c.name(),
 			Image:   c.Image,
 			State:   c.State,
 			Status:  c.Status,
 			Created: c.Created,
 		}
-		if len(c.Names) > 0 {
-			cs.Name = strings.TrimPrefix(c.Names[0], "/")
-		}
 		if c.State == "running" {
-			if raw, err := getContainerStats(cli, c.ID); err == nil {
+			statsCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+			raw, err := getContainerStats(statsCtx, c.ID)
+			stop()
+			if err == nil {
 				cs.CPUPercent = raw.cpu
 				cs.MemUsed = raw.memUsed
 				cs.MemLimit = raw.memLimit
@@ -168,28 +171,85 @@ func collectContainers() ([]ContainerStat, error) {
 				cs.DiskWrite = raw.diskWrite
 				cs.NetRx = raw.netRx
 				cs.NetTx = raw.netTx
+			} else {
+				cs.StatsUnavailable = true
 			}
 		}
-		out = append(out, cs)
-	}
+		out[i] = cs
+	})
 	return out, nil
 }
 
-func fetchLogs(id string, tail int) ([]string, error) {
-	cli := dockerClient()
-	url := fmt.Sprintf("%s/containers/%s/logs?stdout=1&stderr=1&tail=%d&timestamps=1", dockerAPI, id, tail)
-	resp, err := cli.Get(url)
+func dockerGet(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerAPI+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := dockerClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("Docker returned HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}
+
+func listContainers(ctx context.Context) ([]dockerContainer, error) {
+	resp, err := dockerGet(ctx, "/containers/json?all=1")
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Docker logs: %s", resp.Status)
-	}
+	var list []dockerContainer
+	err = json.NewDecoder(resp.Body).Decode(&list)
+	return list, err
+}
 
-	body, err := io.ReadAll(resp.Body)
+func (c dockerContainer) shortID() string {
+	return c.ID[:min(12, len(c.ID))]
+}
+
+func (c dockerContainer) name() string {
+	if len(c.Names) > 0 {
+		return strings.TrimPrefix(c.Names[0], "/")
+	}
+	return c.shortID()
+}
+
+func forEachContainer(count int, collect func(int)) {
+	jobs := make(chan int, count)
+	for i := range count {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(4, count) {
+		workers.Go(func() {
+			for i := range jobs {
+				collect(i)
+			}
+		})
+	}
+	workers.Wait()
+}
+
+func fetchLogs(ctx context.Context, id string, tail int) ([]string, error) {
+	path := fmt.Sprintf("/containers/%s/logs?stdout=1&stderr=1&tail=%d&timestamps=1", id, tail)
+	resp, err := dockerGet(ctx, path)
 	if err != nil {
 		return nil, err
+	}
+	defer resp.Body.Close()
+
+	const maxLogBytes = 512 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLogBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxLogBytes {
+		return nil, fmt.Errorf("Docker log response exceeds %d KiB", maxLogBytes/1024)
 	}
 	return parseDockerLogs(body), nil
 }
@@ -207,8 +267,8 @@ type rawStat struct {
 	diskWrite uint64
 }
 
-func getContainerStats(cli *http.Client, id string) (rawStat, error) {
-	resp, err := cli.Get(fmt.Sprintf("%s/containers/%s/stats?stream=0", dockerAPI, id))
+func getContainerStats(ctx context.Context, id string) (rawStat, error) {
+	resp, err := dockerGet(ctx, fmt.Sprintf("/containers/%s/stats?stream=0", id))
 	if err != nil {
 		return rawStat{}, err
 	}
@@ -220,8 +280,8 @@ func getContainerStats(cli *http.Client, id string) (rawStat, error) {
 	}
 
 	// CPU %
-	cpuDelta := float64(v.CPUStats.CPUUsage.TotalUsage - v.PreCPUStats.CPUUsage.TotalUsage)
-	sysDelta := float64(v.CPUStats.SystemUsage - v.PreCPUStats.SystemUsage)
+	cpuDelta := float64(v.CPUStats.CPUUsage.TotalUsage) - float64(v.PreCPUStats.CPUUsage.TotalUsage)
+	sysDelta := float64(v.CPUStats.SystemUsage) - float64(v.PreCPUStats.SystemUsage)
 	numCPU := float64(v.CPUStats.OnlineCPUs)
 	if numCPU == 0 {
 		numCPU = float64(len(v.CPUStats.CPUUsage.PercpuUsage))
@@ -241,10 +301,10 @@ func getContainerStats(cli *http.Client, id string) (rawStat, error) {
 		memUsed -= cache
 	}
 	memLimit := v.MemoryStats.Limit
-	var memPct float64
-	if memLimit > 0 {
-		memPct = float64(memUsed) / float64(memLimit) * 100
+	if memLimit == 0 {
+		return rawStat{}, fmt.Errorf("Docker did not return a memory limit")
 	}
+	memPct := float64(memUsed) / float64(memLimit) * 100
 
 	// Network I/O
 	var rx, tx uint64
@@ -287,32 +347,33 @@ type ErrorLine struct {
 
 var errorKeywords = []string{"error", "panic", "fatal", "exception", "traceback", "critical"}
 
-func collectErrors() ([]ErrorLine, error) {
-	cli := dockerClient()
+type ErrorScan struct {
+	Lines       []ErrorLine `json:"lines"`
+	Containers  []string    `json:"containers"`
+	Unavailable []string    `json:"unavailable"`
+}
 
-	resp, err := cli.Get(dockerAPI + "/containers/json?all=1")
+func collectErrors() (ErrorScan, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	list, err := listContainers(ctx)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Docker containers: %s", resp.Status)
+		return ErrorScan{}, err
 	}
 
-	var list []dockerContainer
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return nil, err
+	type logResult struct {
+		lines  []ErrorLine
+		failed bool
 	}
-
-	var out []ErrorLine
-	for _, c := range list {
-		name := c.ID[:12]
-		if len(c.Names) > 0 {
-			name = strings.TrimPrefix(c.Names[0], "/")
-		}
-		lines, err := fetchLogs(c.ID, 500)
+	results := make([]logResult, len(list))
+	forEachContainer(len(list), func(i int) {
+		c := list[i]
+		logCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		lines, err := fetchLogs(logCtx, c.ID, 500)
+		stop()
 		if err != nil {
-			continue
+			results[i].failed = true
+			return
 		}
 		for _, line := range lines {
 			lower := strings.ToLower(line)
@@ -320,9 +381,9 @@ func collectErrors() ([]ErrorLine, error) {
 				if strings.Contains(lower, kw) {
 					timestamp, _, _ := strings.Cut(line, " ")
 					occurredAt, _ := time.Parse(time.RFC3339Nano, timestamp)
-					out = append(out, ErrorLine{
-						ContainerID:   c.ID[:12],
-						ContainerName: name,
+					results[i].lines = append(results[i].lines, ErrorLine{
+						ContainerID:   c.shortID(),
+						ContainerName: c.name(),
 						Line:          line,
 						occurredAt:    occurredAt,
 					})
@@ -330,12 +391,18 @@ func collectErrors() ([]ErrorLine, error) {
 				}
 			}
 		}
+	})
+	out := ErrorScan{Lines: []ErrorLine{}, Containers: []string{}, Unavailable: []string{}}
+	for i, c := range list {
+		name := c.name()
+		out.Containers = append(out.Containers, name)
+		if results[i].failed {
+			out.Unavailable = append(out.Unavailable, name)
+		}
+		out.Lines = append(out.Lines, results[i].lines...)
 	}
-	if out == nil {
-		out = []ErrorLine{}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].occurredAt.Before(out[j].occurredAt)
+	sort.SliceStable(out.Lines, func(i, j int) bool {
+		return out.Lines[i].occurredAt.Before(out.Lines[j].occurredAt)
 	})
 	return out, nil
 }
@@ -343,6 +410,10 @@ func collectErrors() ([]ErrorLine, error) {
 // parseDockerLogs strips Docker's 8-byte multiplexing frame headers from log output.
 // Frame format: [stream(1)] [0 0 0] [size(4 big-endian)] [payload...]
 func parseDockerLogs(data []byte) []string {
+	if len(data) > 0 && data[0] > 2 {
+		// Docker sends plain text for containers started with a TTY.
+		return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	}
 	var lines []string
 	i := 0
 	for i+8 <= len(data) {

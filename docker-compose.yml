@@ -227,6 +227,8 @@ services:
       - HOST_SYS=/host/sys
       - GOGC=20
       - GOMEMLIMIT=28MiB
+      - MONITOR_R2_BACKUP_INTERVAL=${MONITOR_R2_BACKUP_INTERVAL:-24h}
+      - MONITOR_S3_BACKUP_INTERVAL=${MONITOR_S3_BACKUP_INTERVAL:-24h}
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro

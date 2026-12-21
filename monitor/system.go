@@ -12,14 +12,15 @@ import (
 )
 
 type SystemStats struct {
-	Hostname string   `json:"hostname"`
-	Uptime   uint64   `json:"uptime"`
-	CPU      CPUStat  `json:"cpu"`
-	Memory   MemStat  `json:"memory"`
-	Disk     DiskStat `json:"disk"`
-	Network  NetStat  `json:"network"`
-	Load     LoadStat `json:"load"`
-	Time     int64    `json:"time"`
+	Hostname    string   `json:"hostname"`
+	Uptime      uint64   `json:"uptime"`
+	CPU         CPUStat  `json:"cpu"`
+	Memory      MemStat  `json:"memory"`
+	Disk        DiskStat `json:"disk"`
+	Network     NetStat  `json:"network"`
+	Load        LoadStat `json:"load"`
+	Time        int64    `json:"time"`
+	Unavailable []string `json:"unavailable,omitempty"`
 }
 
 type CPUStat struct {
@@ -58,14 +59,20 @@ func collectSystem() (*SystemStats, error) {
 	if hi, err := host.Info(); err == nil {
 		s.Hostname = hi.Hostname
 		s.Uptime = hi.Uptime
+	} else {
+		s.Unavailable = append(s.Unavailable, "host")
 	}
 
 	// Sample CPU over 500ms for an accurate reading
 	if pcts, err := cpu.Percent(500*time.Millisecond, false); err == nil && len(pcts) > 0 {
 		s.CPU.Percent = r2(pcts[0])
+	} else {
+		s.Unavailable = append(s.Unavailable, "cpu")
 	}
 	if n, err := cpu.Counts(true); err == nil {
 		s.CPU.Cores = n
+	} else {
+		s.Unavailable = append(s.Unavailable, "cores")
 	}
 
 	if v, err := mem.VirtualMemory(); err == nil {
@@ -75,6 +82,8 @@ func collectSystem() (*SystemStats, error) {
 			Free:    v.Free,
 			Percent: r2(v.UsedPercent),
 		}
+	} else {
+		s.Unavailable = append(s.Unavailable, "memory")
 	}
 
 	if d, err := disk.Usage("/"); err == nil {
@@ -84,6 +93,8 @@ func collectSystem() (*SystemStats, error) {
 			Free:    d.Free,
 			Percent: r2(d.UsedPercent),
 		}
+	} else {
+		s.Unavailable = append(s.Unavailable, "disk")
 	}
 
 	if ctrs, err := psnet.IOCounters(false); err == nil && len(ctrs) > 0 {
@@ -91,6 +102,8 @@ func collectSystem() (*SystemStats, error) {
 			BytesSent: ctrs[0].BytesSent,
 			BytesRecv: ctrs[0].BytesRecv,
 		}
+	} else {
+		s.Unavailable = append(s.Unavailable, "network")
 	}
 
 	if l, err := load.Avg(); err == nil {
@@ -99,6 +112,8 @@ func collectSystem() (*SystemStats, error) {
 			Load5:  r2(l.Load5),
 			Load15: r2(l.Load15),
 		}
+	} else {
+		s.Unavailable = append(s.Unavailable, "load")
 	}
 
 	return s, nil
