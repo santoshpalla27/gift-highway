@@ -61,3 +61,9 @@ logs/
 /frontend-sample/
 
 seed.sql
+.impeccable
+.gemini
+.codex
+.agents
+.agent
+skills-lock.json
