@@ -11,7 +11,7 @@ import (
 // Primary log paths (written by backup scripts when running as root via cron).
 // The scripts fall back to /tmp/ when the /var/log/ path cannot be created, so
 // resolveLogPath() checks both and returns whichever has real content.
-const backupLogPath   = "/var/log/app-backup.log"
+const backupLogPath = "/var/log/app-backup.log"
 const s3BackupLogPath = "/var/log/app-backup-s3.log"
 
 // fallback paths used by the backup scripts when /var/log/ is unavailable
@@ -23,10 +23,12 @@ var backupLogFallbacks = map[string]string{
 var logTsRe = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\]`)
 
 type BackupStatus struct {
-	Status  string `json:"status"`   // "ok" | "failed" | "running" | "never"
-	LastRun int64  `json:"last_run"` // unix ts of last attempt start (0 = never)
-	LastOK  int64  `json:"last_ok"`  // unix ts of last successful completion (0 = never)
-	LogPath string `json:"log_path"` // resolved path actually being read (for debugging)
+	Status      string `json:"status"`        // Off-site upload status.
+	LastRun     int64  `json:"last_run"`      // Unix time of the last attempt.
+	LastOK      int64  `json:"last_ok"`       // Unix time of the last successful upload.
+	LocalStatus string `json:"local_status"`  // Local dump status.
+	LastLocalOK int64  `json:"last_local_ok"` // Unix time of the last completed dump.
+	LogPath     string `json:"log_path"`
 }
 
 // resolveLogPath returns the best available log file path.
@@ -74,16 +76,15 @@ func collectBackupLogs(logPath string, n int) ([]string, error) {
 
 func collectBackupStatus(logPath string) (*BackupStatus, error) {
 	resolved := resolveLogPath(logPath)
+	out := &BackupStatus{Status: "never", LocalStatus: "never", LogPath: resolved}
 	f, err := os.Open(resolved)
 	if os.IsNotExist(err) {
-		return &BackupStatus{Status: "never", LogPath: resolved}, nil
+		return out, nil
 	}
 	if err != nil {
-		return &BackupStatus{Status: "never", LogPath: resolved}, nil
+		return nil, err
 	}
 	defer f.Close()
-
-	var lastStart, lastDone int64
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -96,29 +97,50 @@ func collectBackupStatus(logPath string) (*BackupStatus, error) {
 		if err != nil {
 			continue
 		}
-		unix := t.Unix()
-		if strings.Contains(line, "Starting backup") || strings.Contains(line, "Starting S3 backup") {
-			lastStart = unix
-		}
-		if strings.Contains(line, "Done.") {
-			lastDone = unix
+		message := strings.TrimSpace(line[len(m[0]):])
+		switch {
+		case message == "Starting backup" || message == "Starting S3 backup":
+			out.LastRun = t.Unix()
+			out.LocalStatus = "running"
+			out.Status = "waiting"
+		case strings.HasPrefix(message, "Local backup verified:") || strings.HasPrefix(message, "Dump complete:"):
+			out.LastLocalOK = t.Unix()
+			out.LocalStatus = "ok"
+			out.Status = "running"
+		case strings.HasPrefix(message, "ERROR: Local backup failed:"),
+			strings.HasPrefix(message, "ERROR: pg_dump or gzip failed"),
+			strings.HasPrefix(message, "ERROR: Dump is only"):
+			out.LocalStatus = "failed"
+			out.Status = "skipped"
+		case strings.HasPrefix(message, "Uploaded to R2:") || strings.HasPrefix(message, "Uploaded to S3:"):
+			out.LastOK = t.Unix()
+			out.Status = "ok"
+		case strings.HasPrefix(message, "ERROR: R2 upload failed"), strings.HasPrefix(message, "WARNING: R2 upload failed"),
+			strings.HasPrefix(message, "ERROR: S3 upload failed"), strings.HasPrefix(message, "WARNING: S3 upload failed"):
+			out.Status = "failed"
+		case strings.HasPrefix(message, "INFO: R2 upload skipped"), strings.HasPrefix(message, "INFO: S3 upload skipped"),
+			strings.HasPrefix(message, "INFO: rclone or ") && strings.Contains(message, "upload"):
+			out.Status = "skipped"
+		case message == "Done.":
+			// Older scripts printed this even when the upload failed or was skipped.
+			out.markUnfinished()
 		}
 	}
-
-	if lastStart == 0 && lastDone == 0 {
-		return &BackupStatus{Status: "never", LogPath: resolved}, nil
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
-
-	out := &BackupStatus{LastRun: lastStart, LastOK: lastDone, LogPath: resolved}
-
-	switch {
-	case lastDone > 0 && lastDone >= lastStart:
-		out.Status = "ok"
-	case lastStart > 0 && time.Now().Unix()-lastStart < 300:
-		out.Status = "running"
-	default:
-		out.Status = "failed"
+	if out.LastRun > 0 && time.Since(time.Unix(out.LastRun, 0)) >= 5*time.Minute {
+		out.markUnfinished()
 	}
 
 	return out, nil
+}
+
+func (s *BackupStatus) markUnfinished() {
+	if s.LocalStatus == "running" {
+		s.LocalStatus = "unverified"
+	}
+	if s.Status == "running" || s.Status == "waiting" {
+		s.Status = "unverified"
+	}
 }

@@ -1,11 +1,13 @@
 package pusher
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/company/app/push-service/internal/expo"
@@ -65,9 +67,9 @@ type bufferedEvent struct {
 type orderBatch struct {
 	mu           sync.Mutex
 	allEvents    []bufferedEvent // grows across flushes until the cleanup timer fires
-	timer        *time.Timer    // debounce timer
-	cleanupTimer *time.Timer    // resets the batch after 30 min of no activity
-	notified     bool           // true once any notification has been sent
+	timer        *time.Timer     // debounce timer
+	cleanupTimer *time.Timer     // resets the batch after 30 min of no activity
+	notified     bool            // true once any notification has been sent
 }
 
 type Pusher struct {
@@ -76,6 +78,9 @@ type Pusher struct {
 	db          *sql.DB
 	listener    *pq.Listener
 	done        chan struct{}
+
+	running           atomic.Bool
+	listenerConnected atomic.Bool
 
 	bufMu sync.Mutex
 	buf   map[string]*orderBatch // key: "userID:orderID"
@@ -108,11 +113,7 @@ func (p *Pusher) Start() error {
 	}
 
 	listener := pq.NewListener(p.databaseURL, 2*time.Second, time.Minute,
-		func(ev pq.ListenerEventType, err error) {
-			if err != nil {
-				log.Printf("push listener: %v", err)
-			}
-		},
+		p.onListenerEvent,
 	)
 	if err := listener.Listen("gh_realtime"); err != nil {
 		return fmt.Errorf("listen gh_realtime: %w", err)
@@ -120,11 +121,36 @@ func (p *Pusher) Start() error {
 	p.listener = listener
 	log.Println("push service: LISTEN gh_realtime")
 
+	p.running.Store(true)
 	go p.loop()
 	return nil
 }
 
+func (p *Pusher) onListenerEvent(event pq.ListenerEventType, err error) {
+	switch event {
+	case pq.ListenerEventConnected, pq.ListenerEventReconnected:
+		p.listenerConnected.Store(true)
+	case pq.ListenerEventDisconnected, pq.ListenerEventConnectionAttemptFailed:
+		p.listenerConnected.Store(false)
+	}
+	if err != nil {
+		log.Printf("push listener: %v", err)
+	}
+}
+
+func (p *Pusher) Ready(ctx context.Context) bool {
+	if !p.running.Load() || !p.listenerConnected.Load() {
+		return false
+	}
+	// Check the database connection and the table required to send pushes.
+	if _, err := p.db.ExecContext(ctx, "SELECT 1 FROM device_push_tokens LIMIT 0"); err != nil {
+		return false
+	}
+	return p.running.Load() && p.listenerConnected.Load()
+}
+
 func (p *Pusher) Stop() {
+	p.running.Store(false)
 	close(p.done)
 
 	// Cancel all pending timers to avoid goroutine leaks.
@@ -151,6 +177,7 @@ func (p *Pusher) Stop() {
 }
 
 func (p *Pusher) loop() {
+	defer p.running.Store(false)
 	for {
 		select {
 		case <-p.done:
@@ -575,7 +602,9 @@ func buildContent(eventType, actorName string, payload json.RawMessage, orderTit
 
 	switch eventType {
 	case "order_created":
-		var p struct{ OrderDescription string `json:"order_description"` }
+		var p struct {
+			OrderDescription string `json:"order_description"`
+		}
 		json.Unmarshal(payload, &p)
 		title = "📦 New Order"
 		body = actorName + " created " + ref
@@ -591,12 +620,16 @@ func buildContent(eventType, actorName string, payload json.RawMessage, orderTit
 		title = "🔄 Status Update"
 		body = ref + ": " + p.From + " → " + p.To
 	case "comment_added":
-		var p struct{ Text string `json:"text"` }
+		var p struct {
+			Text string `json:"text"`
+		}
 		json.Unmarshal(payload, &p)
 		title = "💬 New Comment"
 		body = trunc(actorName+": "+p.Text, 100)
 	case "user_mentioned":
-		var p struct{ Text string `json:"text"` }
+		var p struct {
+			Text string `json:"text"`
+		}
 		json.Unmarshal(payload, &p)
 		title = "💬 You were mentioned"
 		body = trunc(actorName+" mentioned you: "+p.Text, 100)
@@ -623,7 +656,9 @@ func buildContent(eventType, actorName string, payload json.RawMessage, orderTit
 		title = "📎 Customer File"
 		body = "Customer uploaded a file on " + ref
 	case "staff_portal_reply":
-		var p struct{ Text string `json:"text"` }
+		var p struct {
+			Text string `json:"text"`
+		}
 		json.Unmarshal(payload, &p)
 		title = "💬 Portal Reply"
 		if p.Text != "" {

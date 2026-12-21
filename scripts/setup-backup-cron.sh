@@ -28,6 +28,10 @@ if [ ! -f "$S3_BACKUP_SCRIPT" ]; then
   echo "ERROR: $S3_BACKUP_SCRIPT not found." >&2
   exit 1
 fi
+if [ ! -f "$SCRIPT_DIR/backup-common.sh" ]; then
+  echo "ERROR: backup-common.sh not found beside the backup scripts." >&2
+  exit 1
+fi
 chmod +x "$BACKUP_SCRIPT"
 chmod +x "$S3_BACKUP_SCRIPT"
 chmod +x "$SCRIPT_DIR/restore-db.sh"
@@ -54,6 +58,7 @@ cat > /etc/logrotate.d/app-backup << 'EOF'
     weekly
     rotate 4
     compress
+    copytruncate
     missingok
     notifempty
 }

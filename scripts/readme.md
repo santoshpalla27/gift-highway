@@ -8,6 +8,19 @@ we have two restore scripts
 1. restore-db.sh - this script will restore the database from R2
 2. restore-from-s3.sh - this script will restore the database from S3
 
+Keep `backup-common.sh` beside these scripts. The cron setup installs rclone
+if needed. Backup runs require `flock`, normally provided by util-linux.
+
+Backups are written to a temporary file in the backup directory and moved into
+place only after the gzip stream and plain SQL dump pass completeness checks.
+Both restore scripts validate backups before the database replacement step.
+
+The monitor shows the last completed local dump and the last successful S3 or
+R2 upload separately. A failed upload keeps the verified local file and makes
+the backup command exit with an error. Missing off-site settings are reported
+as a skipped upload. Run the updated cron setup to apply the log rotation
+change that keeps the monitor's mounted log files current.
+
 ====
 
 commands

@@ -25,11 +25,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
-	})
+	mux.HandleFunc("/health", healthHandler(ps.Ready))
 
 	srv := &http.Server{
 		Addr:         ":" + cfg.Port,
@@ -54,4 +50,19 @@ func main() {
 	defer cancel()
 	srv.Shutdown(ctx)
 	ps.Stop()
+}
+
+func healthHandler(ready func(context.Context) bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if !ready(ctx) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"status":"not_ready"}`))
+			return
+		}
+		w.Write([]byte(`{"status":"ok"}`))
+	}
 }

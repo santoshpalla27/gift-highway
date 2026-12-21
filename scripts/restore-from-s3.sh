@@ -21,6 +21,7 @@ LOG=/var/log/app-restore-s3.log
 
 # ── Load .env ─────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/backup-common.sh"
 # shellcheck disable=SC1090
 if   [ -f "$SCRIPT_DIR/.env.prod" ];    then set -a; source "$SCRIPT_DIR/.env.prod";    set +a
 elif [ -f "$SCRIPT_DIR/.env" ];         then set -a; source "$SCRIPT_DIR/.env";          set +a
@@ -90,11 +91,13 @@ else
     [ -n "$LATEST_S3" ] || die "No backups found in S3 (s3://${S3_BUCKET}/db-backups/)"
 
     log "Downloading $LATEST_S3 from S3..."
-    s3_env copy "s3:${S3_BUCKET}/db-backups/${LATEST_S3}" "$BACKUP_DIR/" \
-      --no-traverse --log-level ERROR
     BACKUP_FILE="$BACKUP_DIR/$LATEST_S3"
+    download_verified_backup s3_env "s3:${S3_BUCKET}/db-backups/${LATEST_S3}" "$BACKUP_FILE" \
+      || die "Downloaded backup did not pass validation"
   fi
 fi
+
+validate_backup_dump "$BACKUP_FILE" || die "Backup failed gzip and SQL completeness checks: $BACKUP_FILE"
 
 BACKUP_AGE=$(( ($(date +%s) - $(stat -c%Y "$BACKUP_FILE" 2>/dev/null || echo 0)) / 60 ))
 log "Backup file: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1), ${BACKUP_AGE} min old)"

@@ -16,6 +16,7 @@ LOCK_FILE=/tmp/app-backup.lock
 # Checks same directory first (standalone deployment), then parent directory
 # (repo deployment where scripts live in gift-highway/scripts/).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/backup-common.sh"
 # shellcheck disable=SC1090
 if   [ -f "$SCRIPT_DIR/.env.prod" ];    then set -a; source "$SCRIPT_DIR/.env.prod";    set +a
 elif [ -f "$SCRIPT_DIR/.env" ];         then set -a; source "$SCRIPT_DIR/.env";          set +a
@@ -43,12 +44,15 @@ log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$LOG"; }
 exec 2>> "$LOG"
 
 # ── Lock — prevent concurrent runs ───────────────────────────────────────────
-if [ -f "$LOCK_FILE" ]; then
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
   log "ERROR: Another backup is already running (lock: $LOCK_FILE). Exiting."
   exit 1
 fi
-trap 'rm -f "$LOCK_FILE"' EXIT INT TERM
-touch "$LOCK_FILE"
+PARTIAL_DUMP=''
+trap 'if [ -n "$PARTIAL_DUMP" ]; then rm -f -- "$PARTIAL_DUMP"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── Start ─────────────────────────────────────────────────────────────────────
 if [ ! -d "$BACKUP_DIR" ] || [ ! -w "$BACKUP_DIR" ]; then
@@ -65,40 +69,11 @@ DUMP_FILE="$BACKUP_DIR/$FILENAME"
 
 log "Starting backup"
 
-# ── Dump ──────────────────────────────────────────────────────────────────────
-# pg_dump runs *inside* the existing app-postgres container.
-# No extra memory needed on the host; gzip pipe is ~2 MB RSS.
-if ! docker exec "$CONTAINER" pg_dump \
-      -U "$POSTGRES_USER" \
-      -d "$POSTGRES_DB" \
-    | gzip -6 > "$DUMP_FILE"; then
-  log "ERROR: pg_dump or gzip failed. Removing partial file."
-  rm -f "$DUMP_FILE"
-  exit 1
-fi
+create_verified_backup
 
-# ── Integrity check — fail fast on empty/truncated dump ──────────────────────
-MIN_BYTES=1024
-ACTUAL_BYTES=$(stat -c%s "$DUMP_FILE" 2>/dev/null || echo 0)
-if [ "$ACTUAL_BYTES" -lt "$MIN_BYTES" ]; then
-  log "ERROR: Dump is only ${ACTUAL_BYTES} bytes — likely corrupt or empty. Removing."
-  rm -f "$DUMP_FILE"
-  exit 1
-fi
-
-SIZE=$(du -h "$DUMP_FILE" | cut -f1)
-log "Dump complete: $FILENAME ($SIZE)"
+upload_exit=0
 
 # ── Upload to Cloudflare R2 (optional — requires rclone) ─────────────────────
-# Auto-install rclone if missing
-if ! command -v rclone &>/dev/null; then
-  log "rclone not found — installing..."
-  if command -v apt-get &>/dev/null; then
-    apt-get install -y rclone >> "$LOG" 2>&1
-  else
-    curl -s https://rclone.org/install.sh | bash >> "$LOG" 2>&1
-  fi
-fi
 if command -v rclone &>/dev/null \
    && [ -n "${R2_ACCESS_KEY:-}" ] \
    && [ -n "${R2_SECRET_KEY:-}" ] \
@@ -116,14 +91,15 @@ if command -v rclone &>/dev/null \
        --log-level ERROR 2>> "$LOG"; then
     log "Uploaded to R2: db-backups/$FILENAME"
   else
-    log "WARNING: R2 upload failed — local backup is still intact"
+    log "ERROR: R2 upload failed — verified local backup is intact"
+    upload_exit=1
   fi
 else
-  log "INFO: rclone or R2 creds not found — skipping R2 upload (need: rclone, R2_ACCESS_KEY, R2_SECRET_KEY, R2_ACCOUNT_ID, R2_BUCKET)"
+  log "INFO: R2 upload skipped — missing configuration (need: rclone, R2_ACCESS_KEY, R2_SECRET_KEY, R2_ACCOUNT_ID, R2_BUCKET)"
 fi
 
 # ── Rotate local backups ──────────────────────────────────────────────────────
 DELETED=$(find "$BACKUP_DIR" -maxdepth 1 -name "app_*.sql.gz" -not -name "app_s3_*.sql.gz" -mtime "+${KEEP_DAYS}" -print -delete | wc -l)
 [ "$DELETED" -gt 0 ] && log "Rotated $DELETED local backup(s) older than ${KEEP_DAYS} day(s)"
 
-log "Done."
+exit "$upload_exit"

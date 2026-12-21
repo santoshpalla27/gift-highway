@@ -14,6 +14,7 @@ LOCK_FILE=/tmp/app-backup-s3.lock
 
 # ── Load .env (get DB creds + S3 creds) ──────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/backup-common.sh"
 # shellcheck disable=SC1090
 if   [ -f "$SCRIPT_DIR/.env.prod" ];    then set -a; source "$SCRIPT_DIR/.env.prod";    set +a
 elif [ -f "$SCRIPT_DIR/.env" ];         then set -a; source "$SCRIPT_DIR/.env";          set +a
@@ -34,12 +35,15 @@ log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$LOG"; }
 exec 2>> "$LOG"
 
 # ── Lock — prevent concurrent runs ───────────────────────────────────────────
-if [ -f "$LOCK_FILE" ]; then
-  log "ERROR: Another S3 backup is already running (lock: $LOCK_FILE). Exiting."
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  log "ERROR: Another backup is already running (lock: $LOCK_FILE). Exiting."
   exit 1
 fi
-trap 'rm -f "$LOCK_FILE"' EXIT INT TERM
-touch "$LOCK_FILE"
+PARTIAL_DUMP=''
+trap 'if [ -n "$PARTIAL_DUMP" ]; then rm -f -- "$PARTIAL_DUMP"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── Start ─────────────────────────────────────────────────────────────────────
 if [ ! -d "$BACKUP_DIR" ] || [ ! -w "$BACKUP_DIR" ]; then
@@ -56,38 +60,11 @@ DUMP_FILE="$BACKUP_DIR/$FILENAME"
 
 log "Starting S3 backup"
 
-# ── Dump ──────────────────────────────────────────────────────────────────────
-if ! docker exec "$CONTAINER" pg_dump \
-      -U "$POSTGRES_USER" \
-      -d "$POSTGRES_DB" \
-    | gzip -6 > "$DUMP_FILE"; then
-  log "ERROR: pg_dump or gzip failed. Removing partial file."
-  rm -f "$DUMP_FILE"
-  exit 1
-fi
+create_verified_backup
 
-# ── Integrity check ───────────────────────────────────────────────────────────
-MIN_BYTES=1024
-ACTUAL_BYTES=$(stat -c%s "$DUMP_FILE" 2>/dev/null || echo 0)
-if [ "$ACTUAL_BYTES" -lt "$MIN_BYTES" ]; then
-  log "ERROR: Dump is only ${ACTUAL_BYTES} bytes — likely corrupt or empty. Removing."
-  rm -f "$DUMP_FILE"
-  exit 1
-fi
-
-SIZE=$(du -h "$DUMP_FILE" | cut -f1)
-log "Dump complete: $FILENAME ($SIZE)"
+upload_exit=0
 
 # ── Upload to AWS S3 (requires rclone + S3 creds in .env) ────────────────────
-# Auto-install rclone if missing
-if ! command -v rclone &>/dev/null; then
-  log "rclone not found — installing..."
-  if command -v apt-get &>/dev/null; then
-    apt-get install -y rclone >> "$LOG" 2>&1
-  else
-    curl -s https://rclone.org/install.sh | bash >> "$LOG" 2>&1
-  fi
-fi
 if command -v rclone &>/dev/null \
    && [ -n "${S3_ACCESS_KEY:-}" ] \
    && [ -n "${S3_SECRET_KEY:-}" ] \
@@ -105,14 +82,15 @@ if command -v rclone &>/dev/null \
        --log-level ERROR 2>> "$LOG"; then
     log "Uploaded to S3: s3://${S3_BUCKET}/db-backups/$FILENAME"
   else
-    log "WARNING: S3 upload failed — local backup is still intact"
+    log "ERROR: S3 upload failed — verified local backup is intact"
+    upload_exit=1
   fi
 else
-  log "INFO: rclone or S3 creds not found — skipping S3 upload (need: rclone, S3_ACCESS_KEY, S3_SECRET_KEY, S3_BUCKET, S3_REGION)"
+  log "INFO: S3 upload skipped — missing configuration (need: rclone, S3_ACCESS_KEY, S3_SECRET_KEY, S3_BUCKET, S3_REGION)"
 fi
 
 # ── Rotate local backups ──────────────────────────────────────────────────────
 DELETED=$(find "$BACKUP_DIR" -maxdepth 1 -name "app_s3_*.sql.gz" -mtime "+${KEEP_DAYS}" -print -delete | wc -l)
 [ "$DELETED" -gt 0 ] && log "Rotated $DELETED local S3 backup(s) older than ${KEEP_DAYS} day(s)"
 
-log "Done."
+exit "$upload_exit"

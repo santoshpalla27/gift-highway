@@ -71,10 +71,10 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 12px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 .badge.running    { color: var(--green);  background: rgba(63,185,80,.12); }
-.badge.exited     { color: var(--red);    background: rgba(248,81,73,.12); }
+.badge.exited, .badge.unhealthy { color: var(--red); background: rgba(248,81,73,.12); }
 .badge.stopped    { color: var(--red);    background: rgba(248,81,73,.12); }
 .badge.paused     { color: var(--yellow); background: rgba(210,153,34,.12); }
-.badge.restarting { color: var(--yellow); background: rgba(210,153,34,.12); }
+.badge.restarting, .badge.starting { color: var(--yellow); background: rgba(210,153,34,.12); }
 .badge.created    { color: var(--blue);   background: rgba(88,166,255,.12); }
 .badge.dead       { color: var(--muted);  background: rgba(139,148,158,.12); }
 
@@ -158,16 +158,18 @@ tbody tr:hover td { background: rgba(255,255,255,.025); }
       </div>
     </div>
     <div class="card">
-      <div class="card-label" id="backup-label">Last R2 Backup</div>
+      <div class="card-label" id="backup-label">R2 Backup</div>
       <div class="card-value" id="backup-val">—</div>
       <div class="card-sub" id="backup-sub">&nbsp;</div>
+      <div class="card-sub" id="backup-local">&nbsp;</div>
       <div class="bar"><div class="bar-fill ok" id="backup-bar" style="width:0%"></div></div>
       <div style="margin-top:12px"><button class="log-btn" onclick="openBackupLogs()" style="font-size:11px;padding:3px 10px">View Log</button></div>
     </div>
     <div class="card">
-      <div class="card-label" id="s3backup-label">Last S3 Backup</div>
+      <div class="card-label" id="s3backup-label">S3 Backup</div>
       <div class="card-value" id="s3backup-val">—</div>
       <div class="card-sub" id="s3backup-sub">&nbsp;</div>
+      <div class="card-sub" id="s3backup-local">&nbsp;</div>
       <div class="bar"><div class="bar-fill ok" id="s3backup-bar" style="width:0%"></div></div>
       <div style="margin-top:12px"><button class="log-btn" onclick="openS3BackupLogs()" style="font-size:11px;padding:3px 10px">View Log</button></div>
     </div>
@@ -347,6 +349,8 @@ async function fetchContainers() {
 
   document.getElementById('tbody').innerHTML = list.map(c => {
     const on = c.state === 'running';
+    const health = on ? c.status?.match(/\((unhealthy|health: starting)\)/)?.[1] : null;
+    const badge = health === 'health: starting' ? 'starting' : health || c.state;
     const img = c.image.length > 36 ? c.image.slice(0, 36) + '…' : c.image;
 
     const cpuCell = on
@@ -374,7 +378,7 @@ async function fetchContainers() {
     return `<tr>
       <td class="name-cell"><strong>${c.name}</strong><span>${c.id}</span></td>
       <td style="color:var(--muted);font-size:12px">${img}</td>
-      <td><span class="badge ${c.state}">${c.state}</span></td>
+      <td><span class="badge ${badge}">${badge}</span></td>
       <td>${cpuCell}</td>
       <td>${memCell}</td>
       <td>${diskCell}</td>
@@ -410,6 +414,7 @@ async function fetchVolumes() {
 
 // ── Error logs ─────────────────────────────────────────────────────────────
 let allErrors = [];
+let errorRefreshInFlight;
 
 function clearErrors() {
   allErrors = [];
@@ -422,9 +427,15 @@ async function refreshErrors() {
   const btn = document.getElementById('error-refresh-btn');
   btn.textContent = '↺ Loading…';
   btn.disabled = true;
-  await fetchErrors();
-  btn.textContent = '↺ Refresh';
-  btn.disabled = false;
+  try {
+    await fetchErrorsOnce();
+  } catch (error) {
+    document.getElementById('error-count').textContent = 'Could not refresh errors';
+    console.error(error);
+  } finally {
+    btn.textContent = '↺ Refresh';
+    btn.disabled = false;
+  }
 }
 
 function renderErrors() {
@@ -452,8 +463,15 @@ function renderErrors() {
   }).join('');
 }
 
+function fetchErrorsOnce() {
+  errorRefreshInFlight ??= fetchErrors().finally(() => { errorRefreshInFlight = undefined; });
+  return errorRefreshInFlight;
+}
+
 async function fetchErrors() {
-  const list = await fetch('/api/errors').then(r => r.json());
+  const response = await fetch('/api/errors');
+  if (!response.ok) throw new Error(`Could not load errors (HTTP ${response.status})`);
+  const list = await response.json();
   allErrors = list || [];
 
   // Build dropdown from ALL containers (not just those with errors)
@@ -473,146 +491,88 @@ async function fetchErrors() {
 }
 
 // ── Backup status ──────────────────────────────────────────────────────────
-async function fetchBackup() {
-  const res = await fetch('/api/backup');
-  const d = await res.json();
-  const valEl = document.getElementById('backup-val');
-  const subEl = document.getElementById('backup-sub');
-  const barEl = document.getElementById('backup-bar');
-  const labelEl = document.getElementById('backup-label');
-
-  // Server returned a JSON error object
-  if (d.error) {
-    valEl.textContent = 'Error';
-    valEl.style.color = 'var(--red)';
-    subEl.textContent = d.error;
-    barEl.style.width = '100%';
-    barEl.className = 'bar-fill crit';
-    return;
-  }
-
-  // Show which log file the monitor is actually reading (helps debug path issues)
-  if (d.log_path && labelEl) labelEl.title = 'Log: ' + d.log_path;
-
-  if (d.status === 'never') {
-    valEl.textContent = 'Never';
-    valEl.style.color = 'var(--muted)';
-    subEl.innerHTML = 'No backups run yet' +
-      (d.log_path ? '<br><span style="font-size:10px;opacity:.6">' + d.log_path + '</span>' : '');
-    barEl.style.width = '0%';
-    barEl.className = 'bar-fill ok';
-    return;
-  }
-
-  if (d.status === 'running') {
-    valEl.textContent = 'Running\u2026';
-    valEl.style.color = 'var(--yellow)';
-    subEl.textContent = 'Backup in progress';
-    barEl.style.width = '50%';
-    barEl.className = 'bar-fill warn';
-    return;
-  }
-
-  if (d.status === 'failed') {
-    valEl.textContent = 'Failed';
-    valEl.style.color = 'var(--red)';
-    const ago = d.last_run ? timeAgo(Math.floor(Date.now() / 1000) - d.last_run) : '\u2014';
-    subEl.textContent = 'Last attempt: ' + ago;
-    barEl.style.width = '100%';
-    barEl.className = 'bar-fill crit';
-    return;
-  }
-
-  // ok
-  const now = Math.floor(Date.now() / 1000);
-  const secs = now - d.last_ok;
-  const hours = secs / 3600;
-  valEl.textContent = timeAgo(secs);
-  valEl.style.color = hours < 25 ? 'var(--green)' : hours < 49 ? 'var(--yellow)' : 'var(--red)';
-  subEl.textContent = new Date(d.last_ok * 1000).toLocaleString();
-  const freshness = Math.min((secs / 86400) * 100, 100);
-  barEl.style.width = freshness + '%';
-  barEl.className = 'bar-fill ' + (hours < 25 ? 'ok' : hours < 49 ? 'warn' : 'crit');
+function fetchBackup() {
+  return fetchBackupStatus('/api/backup', 'backup', 2 * 3600, 3 * 3600);
 }
 
-// ── S3 Backup status ───────────────────────────────────────────────────────
-async function fetchS3Backup() {
-  const res = await fetch('/api/backup/s3');
+function fetchS3Backup() {
+  return fetchBackupStatus('/api/backup/s3', 's3backup', 15 * 60, 30 * 60);
+}
+
+async function fetchBackupStatus(url, prefix, warnAfter, criticalAfter) {
+  const res = await fetch(url);
   const d = await res.json();
-  const valEl = document.getElementById('s3backup-val');
-  const subEl = document.getElementById('s3backup-sub');
-  const barEl = document.getElementById('s3backup-bar');
-  const labelEl = document.getElementById('s3backup-label');
+  const value = document.getElementById(prefix + '-val');
+  const upload = document.getElementById(prefix + '-sub');
+  const local = document.getElementById(prefix + '-local');
+  const bar = document.getElementById(prefix + '-bar');
+  document.getElementById(prefix + '-label').title = d.log_path ? 'Log: ' + d.log_path : '';
 
-  // Server returned a JSON error object
-  if (d.error) {
-    valEl.textContent = 'Error';
-    valEl.style.color = 'var(--red)';
-    subEl.textContent = d.error;
-    barEl.style.width = '100%';
-    barEl.className = 'bar-fill crit';
+  if (!res.ok || d.error) {
+    value.textContent = 'Status unavailable';
+    value.style.color = 'var(--red)';
+    upload.textContent = d.error || 'Could not read backup status';
+    local.textContent = '';
+    bar.style.width = '100%';
+    bar.className = 'bar-fill crit';
     return;
   }
 
-  if (d.log_path && labelEl) labelEl.title = 'Log: ' + d.log_path;
+  const date = timestamp => new Date(timestamp * 1000).toLocaleString();
+  const localState = {
+    ok: 'Local dump completed',
+    failed: 'Local dump failed',
+    running: 'Creating local dump…',
+    unverified: 'Local dump unconfirmed',
+    never: 'No local dump recorded',
+  }[d.local_status] || 'Local dump status unavailable';
+  local.textContent = localState + (d.last_local_ok ? ' · Last saved ' + date(d.last_local_ok) : '');
+  local.style.color = d.local_status === 'failed' ? 'var(--red)' : 'var(--muted)';
+  upload.textContent = d.last_ok ? 'Last uploaded ' + date(d.last_ok) : 'No successful upload recorded';
 
-  if (d.status === 'never') {
-    valEl.textContent = 'Never';
-    valEl.style.color = 'var(--muted)';
-    subEl.innerHTML = 'No backups run yet' +
-      (d.log_path ? '<br><span style="font-size:10px;opacity:.6">' + d.log_path + '</span>' : '');
-    barEl.style.width = '0%';
-    barEl.className = 'bar-fill ok';
+  if (d.status === 'ok' && d.last_ok) {
+    const age = Math.max(0, Math.floor(Date.now() / 1000) - d.last_ok);
+    const severity = age < warnAfter ? 'ok' : age < criticalAfter ? 'warn' : 'crit';
+    value.textContent = severity === 'crit' ? 'Upload overdue' : 'Uploaded ' + timeAgo(age);
+    value.style.color = { ok: 'var(--green)', warn: 'var(--yellow)', crit: 'var(--red)' }[severity];
+    bar.className = 'bar-fill ' + severity;
+    bar.style.width = Math.min(age / criticalAfter * 100, 100) + '%';
     return;
   }
 
-  if (d.status === 'running') {
-    valEl.textContent = 'Running\u2026';
-    valEl.style.color = 'var(--yellow)';
-    subEl.textContent = 'Backup in progress';
-    barEl.style.width = '50%';
-    barEl.className = 'bar-fill warn';
-    return;
-  }
-
-  if (d.status === 'failed') {
-    valEl.textContent = 'Failed';
-    valEl.style.color = 'var(--red)';
-    const ago = d.last_run ? timeAgo(Math.floor(Date.now() / 1000) - d.last_run) : '\u2014';
-    subEl.textContent = 'Last attempt: ' + ago;
-    barEl.style.width = '100%';
-    barEl.className = 'bar-fill crit';
-    return;
-  }
-
-  // ok — S3 runs every 5 min so warn at 15m, crit at 30m
-  const now = Math.floor(Date.now() / 1000);
-  const secs = now - d.last_ok;
-  const mins = secs / 60;
-  valEl.textContent = timeAgo(secs);
-  valEl.style.color = mins < 15 ? 'var(--green)' : mins < 30 ? 'var(--yellow)' : 'var(--red)';
-  subEl.textContent = new Date(d.last_ok * 1000).toLocaleString();
-  const freshness = Math.min((secs / (30 * 60)) * 100, 100);
-  barEl.style.width = freshness + '%';
-  barEl.className = 'bar-fill ' + (mins < 15 ? 'ok' : mins < 30 ? 'warn' : 'crit');
+  const [label, color, severity, width] = ({
+    failed: ['Upload failed', 'red', 'crit', '100%'],
+    skipped: ['Upload skipped', 'yellow', 'warn', '100%'],
+    waiting: ['Waiting for dump', 'yellow', 'warn', '25%'],
+    running: ['Uploading…', 'yellow', 'warn', '50%'],
+    unverified: ['Upload unconfirmed', 'yellow', 'warn', '100%'],
+    never: ['Never uploaded', 'muted', 'ok', '0%'],
+  })[d.status] || ['Upload status unavailable', 'yellow', 'warn', '100%'];
+  value.textContent = label;
+  value.style.color = 'var(--' + color + ')';
+  bar.className = 'bar-fill ' + severity;
+  bar.style.width = width;
 }
 
 // ── Refresh loop ───────────────────────────────────────────────────────────
 async function refresh() {
   document.getElementById('dot').classList.add('loading');
   try {
-    await Promise.all([fetchSystem(), fetchContainers(), fetchVolumes(), fetchBackup(), fetchS3Backup()]);
-    await fetchErrors(); // after fetchContainers so allContainers is populated
+    const results = await Promise.allSettled([fetchSystem(), fetchContainers(), fetchVolumes(), fetchBackup(), fetchS3Backup()]);
+    await fetchErrorsOnce(); // after fetchContainers so allContainers is populated
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
     document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
   } catch (e) {
     document.getElementById('updated').textContent = 'Error — retrying…';
     console.error(e);
+  } finally {
+    document.getElementById('dot').classList.remove('loading');
+    setTimeout(refresh, 5000);
   }
-  document.getElementById('dot').classList.remove('loading');
 }
 
 refresh();
-setInterval(refresh, 5000);
 
 // ── Log modal ──────────────────────────────────────────────────────────────
 async function openLogs(id, name) {

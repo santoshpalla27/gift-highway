@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -182,6 +183,9 @@ func fetchLogs(id string, tail int) ([]string, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Docker logs: %s", resp.Status)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -278,6 +282,7 @@ type ErrorLine struct {
 	ContainerID   string `json:"container_id"`
 	ContainerName string `json:"container_name"`
 	Line          string `json:"line"`
+	occurredAt    time.Time
 }
 
 var errorKeywords = []string{"error", "panic", "fatal", "exception", "traceback", "critical"}
@@ -285,11 +290,14 @@ var errorKeywords = []string{"error", "panic", "fatal", "exception", "traceback"
 func collectErrors() ([]ErrorLine, error) {
 	cli := dockerClient()
 
-	resp, err := cli.Get(dockerAPI + "/containers/json?all=0")
+	resp, err := cli.Get(dockerAPI + "/containers/json?all=1")
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Docker containers: %s", resp.Status)
+	}
 
 	var list []dockerContainer
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
@@ -310,10 +318,13 @@ func collectErrors() ([]ErrorLine, error) {
 			lower := strings.ToLower(line)
 			for _, kw := range errorKeywords {
 				if strings.Contains(lower, kw) {
+					timestamp, _, _ := strings.Cut(line, " ")
+					occurredAt, _ := time.Parse(time.RFC3339Nano, timestamp)
 					out = append(out, ErrorLine{
 						ContainerID:   c.ID[:12],
 						ContainerName: name,
 						Line:          line,
+						occurredAt:    occurredAt,
 					})
 					break
 				}
@@ -323,6 +334,9 @@ func collectErrors() ([]ErrorLine, error) {
 	if out == nil {
 		out = []ErrorLine{}
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].occurredAt.Before(out[j].occurredAt)
+	})
 	return out, nil
 }
 

@@ -31,6 +31,7 @@ fi
 # Checks same directory first (standalone deployment), then parent directory
 # (repo deployment where scripts live in gift-highway/scripts/).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/backup-common.sh"
 # shellcheck disable=SC1090
 if   [ -f "$SCRIPT_DIR/.env.prod" ];    then set -a; source "$SCRIPT_DIR/.env.prod";    set +a
 elif [ -f "$SCRIPT_DIR/.env" ];         then set -a; source "$SCRIPT_DIR/.env";          set +a
@@ -92,12 +93,14 @@ else
 
     mkdir -p "$BACKUP_DIR"
     log "Downloading from Cloudflare R2: r2://${R2_BUCKET}/db-backups/${LATEST_R2}"
-    r2_env copy "r2:${R2_BUCKET}/db-backups/${LATEST_R2}" "$BACKUP_DIR/" \
-      --no-traverse --log-level ERROR
     BACKUP_FILE="$BACKUP_DIR/$LATEST_R2"
+    download_verified_backup r2_env "r2:${R2_BUCKET}/db-backups/${LATEST_R2}" "$BACKUP_FILE" \
+      || die "Downloaded backup did not pass validation"
     log "Downloaded: $BACKUP_FILE"
   fi
 fi
+
+validate_backup_dump "$BACKUP_FILE" || die "Backup failed gzip and SQL completeness checks: $BACKUP_FILE"
 
 BACKUP_AGE=$(( ($(date +%s) - $(stat -c%Y "$BACKUP_FILE" 2>/dev/null || echo 0)) / 60 ))
 log "Backup file: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1), ${BACKUP_AGE} min old)"
