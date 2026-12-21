@@ -1,5 +1,7 @@
 import { apiClient } from './apiClient'
 
+export type AuditRange = 'all' | 'today' | 'month' | 'custom'
+
 export interface AdminUser {
   id: string
   name: string
@@ -69,7 +71,14 @@ export const adminService = {
     return res.data
   },
 
-  getAuditDownloadURL: (range: 'all' | 'today' | 'month' | 'custom', from?: string, to?: string): string => {
+  sendAuditEmail: async (report: { range: Exclude<AuditRange, 'custom'> } | {
+    range: 'custom'; from_date: string; to_date: string
+  }): Promise<{ ok: boolean; message: string }> => {
+    const res = await apiClient.post<{ ok: boolean; message: string }>('/admin/audit/send-email', report, { timeout: 15000 })
+    return res.data
+  },
+
+  getAuditDownloadURL: (range: AuditRange, from?: string, to?: string): string => {
     const params = range === 'custom' ? `range=custom&from=${from}&to=${to}` : `range=${range}`
     return `/admin/audit/download?${params}`
   },

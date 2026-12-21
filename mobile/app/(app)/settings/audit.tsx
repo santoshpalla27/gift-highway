@@ -11,11 +11,11 @@ import {
   Modal,
   Platform,
 } from 'react-native'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { router } from 'expo-router'
 import DateTimePicker from '@react-native-community/datetimepicker'
-import { adminService, AuditStatus } from '../../../services/adminService'
+import { adminService, type AuditRange, type AuditStatus } from '../../../services/adminService'
 import { apiClient } from '../../../services/apiClient'
 import { formatDate, formatDateTime, datePickerToIST } from '../../../utils/date'
 
@@ -52,7 +52,53 @@ function SectionCard({ title, children }: { title: string; children: React.React
   )
 }
 
-type DownloadRange = 'all' | 'today' | 'month' | 'custom'
+function ExportActions({
+  label, emailLabel = label, icon, primary = false, downloadDisabled, emailDisabled, downloading, sending, onDownload, onEmail,
+}: {
+  label: string
+  emailLabel?: string
+  icon: ComponentProps<typeof Ionicons>['name']
+  primary?: boolean
+  downloadDisabled: boolean
+  emailDisabled: boolean
+  downloading: boolean
+  sending: boolean
+  onDownload: () => void
+  onEmail: () => void
+}) {
+  const downloadColor = downloadDisabled && !downloading ? '#9CA3AF' : primary ? '#FFF' : '#4F46E5'
+  const emailColor = emailDisabled && !sending ? '#9CA3AF' : '#4F46E5'
+  return (
+    <View style={S.exportRow}>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityState={{ disabled: downloadDisabled, busy: downloading }}
+        disabled={downloadDisabled}
+        onPress={onDownload}
+        style={[S.dlBtn, S.exportDownload, primary && S.dlBtnPrimary, downloadDisabled && !downloading && S.dlBtnDisabled]}
+      >
+        {downloading
+          ? <ActivityIndicator size="small" color={downloadColor} />
+          : <Ionicons name={icon} size={16} color={downloadColor} />}
+        <Text style={[S.dlBtnText, S.exportLabel, { color: downloadColor }]}>
+          {downloading ? 'Downloading…' : label}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Email CSV for ${emailLabel}`}
+        accessibilityState={{ disabled: emailDisabled, busy: sending }}
+        disabled={emailDisabled}
+        onPress={onEmail}
+        style={[S.emailBtn, emailDisabled && !sending && S.dlBtnDisabled]}
+      >
+        {sending
+          ? <ActivityIndicator size="small" color={emailColor} />
+          : <Ionicons name="mail-outline" size={18} color={emailColor} />}
+      </TouchableOpacity>
+    </View>
+  )
+}
 
 // ─── Date Picker Sheet (iOS) ──────────────────────────────────────────────────
 function DatePickerModal({
@@ -101,7 +147,10 @@ export default function AuditScreen() {
   const [status, setStatus] = useState<AuditStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  const [downloading, setDownloading] = useState<DownloadRange | null>(null)
+  const [downloading, setDownloading] = useState<AuditRange | null>(null)
+  const [sending, setSending] = useState<AuditRange | null>(null)
+  const [emailResult, setEmailResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const emailInFlight = useRef(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
 
@@ -111,7 +160,8 @@ export default function AuditScreen() {
 
   const exportAvailable = !!status?.csv_exists
   const dateRangeValid = fromDate <= toDate
-  const customDisabled = !exportAvailable || !dateRangeValid || downloading !== null
+  const exportDisabled = !exportAvailable || downloading !== null || sending !== null
+  const emailDisabled = exportDisabled || !status?.email_configured
 
   // iOS picker state
   const [showFromPicker, setShowFromPicker] = useState(false)
@@ -148,8 +198,8 @@ export default function AuditScreen() {
     }
   }
 
-  const handleDownload = async (range: DownloadRange) => {
-    if (!exportAvailable || (range === 'custom' && !dateRangeValid)) return
+  const handleDownload = async (range: AuditRange) => {
+    if (exportDisabled || emailInFlight.current || (range === 'custom' && !dateRangeValid)) return
     setDownloading(range)
     try {
       const params = { range, ...(range === 'custom' ? { from: fromDate, to: toDate } : {}) }
@@ -200,6 +250,24 @@ export default function AuditScreen() {
       else Alert.alert('Download failed', message)
     } finally {
       setDownloading(null)
+    }
+  }
+
+  const handleSendEmail = async (range: AuditRange) => {
+    if (emailDisabled || emailInFlight.current || (range === 'custom' && !dateRangeValid)) return
+    emailInFlight.current = true
+    setSending(range)
+    setEmailResult(null)
+    try {
+      setEmailResult(await adminService.sendAuditEmail(
+        range === 'custom' ? { range, from_date: fromDate, to_date: toDate } : { range },
+      ))
+    } catch (err) {
+      const message = isAxiosError<{ error?: string }>(err) ? err.response?.data?.error : undefined
+      setEmailResult({ ok: false, message: message ?? 'Could not confirm that the audit email was sent.' })
+    } finally {
+      emailInFlight.current = false
+      setSending(null)
     }
   }
 
@@ -280,7 +348,7 @@ export default function AuditScreen() {
           {/* Export */}
           <SectionCard title="MANUAL EXPORT">
             <Text style={{ color: '#6B7280', marginBottom: 12 }}>
-              Date ranges use the order creation date.
+              Date ranges use the order creation date. Email includes a summary and the CSV attachment.
             </Text>
             {!exportAvailable && (
               <View style={[S.alertBox, S.alertWarn]}>
@@ -291,31 +359,26 @@ export default function AuditScreen() {
               </View>
             )}
 
-            {([
-              { range: 'all' as const, label: 'All Orders', icon: 'download-outline' as const, primary: true },
-              { range: 'month' as const, label: 'This Month', icon: 'calendar-outline' as const, primary: false },
-              { range: 'today' as const, label: 'Today', icon: 'today-outline' as const, primary: false },
-            ]).map(({ range, label, icon, primary }) => {
-              const disabled = !exportAvailable || downloading !== null
-              const isLoading = downloading === range
-              return (
-                <TouchableOpacity
+            <View style={S.exportList}>
+              {([
+                { range: 'all', label: 'All Orders', icon: 'download-outline', primary: true },
+                { range: 'month', label: 'This Month', icon: 'calendar-outline', primary: false },
+                { range: 'today', label: 'Today', icon: 'today-outline', primary: false },
+              ] as const).map(({ range, label, icon, primary }) => (
+                <ExportActions
                   key={range}
-                  style={[S.dlBtn, primary && S.dlBtnPrimary, disabled && S.dlBtnDisabled, { marginBottom: 10 }]}
-                  onPress={() => !disabled && handleDownload(range)}
-                  disabled={disabled}
-                  activeOpacity={0.7}
-                >
-                  {isLoading
-                    ? <ActivityIndicator size="small" color={primary ? '#fff' : '#4F46E5'} />
-                    : <Ionicons name={icon} size={16} color={primary ? '#fff' : disabled ? '#9CA3AF' : '#4F46E5'} />
-                  }
-                  <Text style={[S.dlBtnText, primary && S.dlBtnTextPrimary, disabled && S.dlBtnTextDisabled]}>
-                    {isLoading ? 'Downloading…' : label}
-                  </Text>
-                </TouchableOpacity>
-              )
-            })}
+                  label={label}
+                  icon={icon}
+                  primary={primary}
+                  downloadDisabled={exportDisabled}
+                  emailDisabled={emailDisabled}
+                  downloading={downloading === range}
+                  sending={sending === range}
+                  onDownload={() => handleDownload(range)}
+                  onEmail={() => handleSendEmail(range)}
+                />
+              ))}
+            </View>
 
             {/* Custom range */}
             <View style={S.customSection}>
@@ -378,21 +441,27 @@ export default function AuditScreen() {
               {!dateRangeValid && (
                 <Text style={{ color: '#DC2626', marginBottom: 8 }}>The end date must be on or after the start date.</Text>
               )}
-              <TouchableOpacity
-                style={[S.dlBtn, customDisabled && S.dlBtnDisabled]}
-                onPress={() => handleDownload('custom')}
-                disabled={customDisabled}
-                activeOpacity={0.7}
-              >
-                {downloading === 'custom'
-                  ? <ActivityIndicator size="small" color="#4F46E5" />
-                  : <Ionicons name="download-outline" size={16} color={customDisabled ? '#9CA3AF' : '#4F46E5'} />
-                }
-                <Text style={[S.dlBtnText, customDisabled && S.dlBtnTextDisabled]}>
-                  {downloading === 'custom' ? 'Downloading…' : 'Download Custom Range'}
-                </Text>
-              </TouchableOpacity>
+              <ExportActions
+                label="Download Custom Range"
+                emailLabel="Custom Range"
+                icon="download-outline"
+                downloadDisabled={exportDisabled || !dateRangeValid}
+                emailDisabled={emailDisabled || !dateRangeValid}
+                downloading={downloading === 'custom'}
+                sending={sending === 'custom'}
+                onDownload={() => handleDownload('custom')}
+                onEmail={() => handleSendEmail('custom')}
+              />
             </View>
+            {emailResult && (
+              <View style={[S.testResult, emailResult.ok ? S.testResultOk : S.testResultFail]}>
+                <Ionicons name={emailResult.ok ? 'checkmark-circle' : 'close-circle'} size={16}
+                  color={emailResult.ok ? '#059669' : '#DC2626'} />
+                <Text accessibilityLiveRegion="polite" style={[S.testResultText, { color: emailResult.ok ? '#059669' : '#DC2626' }]}>
+                  {emailResult.message}
+                </Text>
+              </View>
+            )}
           </SectionCard>
 
           {/* Test R2 */}
@@ -499,8 +568,15 @@ const S = StyleSheet.create({
   dlBtnPrimary: { backgroundColor: '#6366F1', borderColor: '#6366F1' },
   dlBtnDisabled: { backgroundColor: '#F3F4F6', borderColor: '#E5E7EB' },
   dlBtnText: { fontSize: 14, fontWeight: '600', color: '#4F46E5' },
-  dlBtnTextPrimary: { color: '#FFFFFF' },
   dlBtnTextDisabled: { color: '#9CA3AF' },
+  exportList: { gap: 10, marginBottom: 10 },
+  exportRow: { flexDirection: 'row', gap: 8 },
+  exportDownload: { flex: 1, minHeight: 44 },
+  exportLabel: { flexShrink: 1, textAlign: 'center' },
+  emailBtn: {
+    width: 46, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: '#E0E7FF', borderRadius: 10, backgroundColor: '#FFFFFF',
+  },
   customSection: { marginTop: 8, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#F3F4F6', gap: 10 },
   customTitle: { fontSize: 12, fontWeight: '600', color: '#6B7280' },
   dateRow: { flexDirection: 'row', gap: 10 },
