@@ -39,6 +39,8 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
   const [dueTime, setDueTime] = useState('')
   const [orderValue, setOrderValue] = useState('')
   const [assignOpen, setAssignOpen] = useState(false)
+  const contactNumberId = useId()
+  const orderValueId = useId()
   const assignId = useId()
   const formBody = useRef<HTMLDivElement>(null)
   const assignTrigger = useRef<HTMLButtonElement>(null)
@@ -80,8 +82,12 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
       return
     }
     if (isPending) return
+    const parsedOrderValue = canReassign && orderValue !== '' ? Number(orderValue) : null
+    if (parsedOrderValue !== null && !Number.isFinite(parsedOrderValue)) {
+      setError('Enter a valid order value.')
+      return
+    }
     setError('')
-    const parsedOrderValue = orderValue.trim() !== '' ? parseFloat(orderValue) : null
     const payload = {
       order_description: orderDescription.trim(),
       order_source: orderSource || undefined,
@@ -132,9 +138,6 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
           outline: none; transition: border-color 0.15s ease, box-shadow 0.15s ease;
         }
         .modal-input:focus { border-color: #94A3B8; box-shadow: 0 0 0 2px rgba(226,232,240,0.5); }
-        .order-value-input { appearance: textfield; }
-        .order-value-input::-webkit-inner-spin-button,
-        .order-value-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
         .modal-label { display: block; font-size: 13px; font-weight: 600; color: #475569; margin-bottom: 6px; }
         .assign-list {
           margin-top: 6px; max-height: min(220px, 30vh); overflow-y: auto;
@@ -221,8 +224,15 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
               <input className="modal-input" value={customerName} onChange={e => setCustomerName(e.target.value)} />
             </div>
             <div>
-              <label className="modal-label">Contact Number</label>
-              <input className="modal-input" value={contactNumber} onChange={e => setContactNumber(e.target.value)} type="tel" />
+              <label className="modal-label" htmlFor={contactNumberId}>Contact Number</label>
+              <input
+                id={contactNumberId}
+                className="modal-input"
+                value={contactNumber}
+                onChange={e => setContactNumber(e.target.value.replace(/[^0-9]/g, ''))}
+                type="tel"
+                inputMode="numeric"
+              />
             </div>
             <div style={{ gridColumn: '1 / -1' }}>
               <label className="modal-label">Description</label>
@@ -243,7 +253,7 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
             </div>
             {canReassign && (
               <div>
-                <label className="modal-label">
+                <label className="modal-label" htmlFor={orderValueId}>
                   Order Value
                   <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 500, color: '#8B5CF6', background: '#EDE9FE', padding: '1px 7px', borderRadius: 999 }}>Admin only</span>
                 </label>
@@ -253,15 +263,17 @@ export function OrderModal({ order, onClose, onSuccess, canReassign = true }: Pr
                     fontSize: 14, fontWeight: 600, color: '#475569', pointerEvents: 'none', userSelect: 'none'
                   }}>₹</span>
                   <input
-                    className="modal-input order-value-input"
+                    id={orderValueId}
+                    className="modal-input"
                     style={{ paddingLeft: 28 }}
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="e.g. 5000"
                     value={orderValue}
-                    onChange={e => setOrderValue(e.target.value)}
-                    onWheel={e => e.currentTarget.blur()}
+                    onChange={e => {
+                      const amount = e.target.value.replace(',', '.')
+                      if (/^[0-9]*(\.[0-9]{0,2})?$/.test(amount)) setOrderValue(amount)
+                    }}
                   />
                 </div>
               </div>

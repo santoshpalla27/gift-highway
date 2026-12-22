@@ -186,12 +186,8 @@ func (s *AuditService) SendEmailReport(ctx context.Context, basis, name, fromDat
 	if err != nil {
 		return "", err
 	}
-	label := "All dates"
-	if !period.from.IsZero() {
-		label = period.from.Format(auditDateLayout) + " – " + period.to.AddDate(0, 0, -1).Format(auditDateLayout) + " (IST)"
-	}
 	title := "Orders by Creation Date"
-	summary := fmt.Sprintf("Orders in the exported snapshot: %d\n", len(records)-1)
+	summary := orderReportSummary(records)
 	if basis == "activity" {
 		title = "Order Activity"
 		summary = activitySummary(records) + "\nActivity is recorded from the introduction of the order activity log.\n"
@@ -200,11 +196,31 @@ func (s *AuditService) SendEmailReport(ctx context.Context, basis, name, fromDat
 	if err != nil {
 		return "", err
 	}
-	if err := s.sendEmail(ctx, "Gift Highway — "+title, title+"\n"+label+"\n\n"+summary+s.emailFooter(), filename, csvData); err != nil {
+	if err := s.sendEmail(ctx, "Gift Highway — "+title, title+"\n"+auditPeriodLabel(period)+"\n\n"+summary+s.emailFooter(), filename, csvData); err != nil {
 		log.Warn().Err(err).Msg("audit: manual email failed")
 		return "", errors.New("the audit email could not be sent")
 	}
 	return maskEmail(s.recipients()), nil
+}
+
+func auditPeriodLabel(period auditRange) string {
+	if period.from.IsZero() {
+		return "All dates"
+	}
+	return period.from.Format(auditDateLayout) + " – " + period.to.AddDate(0, 0, -1).Format(auditDateLayout) + " (IST)"
+}
+
+func orderReportSummary(records [][]string) string {
+	return fmt.Sprintf("Orders in the exported snapshot: %d\n", len(records)-1)
+}
+
+func scheduledOrderReport(kind string, from time.Time) (auditRange, string) {
+	if kind == "monthly" {
+		return auditRange{from, from.AddDate(0, 1, 0), from.Format("2006-01")},
+			"Monthly Orders by Creation Date — " + from.Format("January 2006")
+	}
+	return auditRange{from, from.AddDate(0, 0, 1), from.Format(auditDateLayout)},
+		"Daily Orders by Creation Date — " + from.Format(auditDateLayout)
 }
 
 func (s *AuditService) sendScheduledReport(kind string) error {
@@ -215,12 +231,9 @@ func (s *AuditService) sendScheduledReport(kind string) error {
 		return err
 	}
 	defer tx.Rollback()
-	var schedule struct {
-		Period  string    `db:"next_period"`
-		Started time.Time `db:"tracking_started_at"`
-	}
-	err = tx.GetContext(ctx, &schedule, `
-		SELECT to_char(next_period, 'YYYY-MM-DD') AS next_period, tracking_started_at FROM audit_report_schedule
+	var scheduledDate string
+	err = tx.GetContext(ctx, &scheduledDate, `
+		SELECT to_char(next_period, 'YYYY-MM-DD') FROM audit_report_schedule
 		WHERE kind = $1 FOR UPDATE SKIP LOCKED
 	`, kind)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -229,29 +242,32 @@ func (s *AuditService) sendScheduledReport(kind string) error {
 	if err != nil {
 		return err
 	}
-	from, err := time.ParseInLocation(auditDateLayout, schedule.Period, ist)
+	from, err := time.ParseInLocation(auditDateLayout, scheduledDate, ist)
 	if err != nil {
 		return err
 	}
-	to := from.AddDate(0, 0, 1)
-	title := "Daily Order Activity " + from.Format(auditDateLayout)
-	filename := "order_activity_" + from.Format(auditDateLayout) + ".csv"
-	if kind == "monthly" {
-		to = from.AddDate(0, 1, 0)
-		title = "Monthly Order Activity " + from.Format("January 2006")
-		filename = "order_activity_" + from.Format("2006-01") + ".csv"
-	}
-	if time.Now().Before(to.Add(reportDelay)) {
+	period, title := scheduledOrderReport(kind, from)
+	if time.Now().Before(period.to.Add(reportDelay)) {
 		return nil
 	}
-	records, err := s.activityRows(ctx, tx, auditRange{from: from, to: to})
+
+	// Let the export worker catch up after downtime before mailing a completed
+	// period from the saved order snapshot.
+	var pending bool
+	if err := tx.GetContext(ctx, &pending, `
+		SELECT EXISTS (SELECT 1 FROM order_audit_events WHERE exported_at IS NULL AND occurred_at < $1)
+	`, period.to); err != nil {
+		return err
+	}
+	if pending {
+		return nil
+	}
+
+	records, filename, err := s.auditReportRows(ctx, "created", period)
 	if err != nil {
 		return err
 	}
-	body := title + " (IST)\n\n" + activitySummary(records)
-	if schedule.Started.After(from) {
-		body += "\nTracking began on " + schedule.Started.In(ist).Format(auditTimestampLayout) + " IST. This report covers a partial period.\n"
-	}
+	body := title + "\n" + auditPeriodLabel(period) + "\n\n" + orderReportSummary(records)
 	csvData, err := encodeAuditDownload(records)
 	if err != nil {
 		return err
@@ -262,12 +278,12 @@ func (s *AuditService) sendScheduledReport(kind string) error {
 	// Advance one period per successful delivery to catch up after downtime.
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_report_deliveries (kind, period_start) VALUES ($1, $2::date)
-	`, kind, schedule.Period); err != nil {
+	`, kind, scheduledDate); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE audit_report_schedule SET next_period = $2::date WHERE kind = $1
-	`, kind, to.Format(auditDateLayout)); err != nil {
+	`, kind, period.to.Format(auditDateLayout)); err != nil {
 		return err
 	}
 	return tx.Commit()

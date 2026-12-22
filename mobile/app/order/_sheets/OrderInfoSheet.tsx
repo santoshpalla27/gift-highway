@@ -1,6 +1,6 @@
 import {
   View, Text, StyleSheet, Modal, TouchableOpacity, ScrollView,
-  TextInput, ActivityIndicator, Alert, Platform, Share, Linking,
+  TextInput, ActivityIndicator, Alert, Keyboard, Platform, Share, Linking,
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -10,6 +10,7 @@ import { orderService, type Order, type UserOption } from '../../../services/ord
 import { staffPortalApi, getPortalURL, type PortalStatus } from '../../../services/portalService'
 import { useNetworkStatus } from '../../../hooks/useNetworkStatus'
 import { formatDate, fmt12hrStr, localDateStr, datePickerToIST, timePickerToIST } from '../../../utils/date'
+import { contactNumberDigits, orderValueInput } from '../../../utils/orderFormNumbers'
 import { useAuthStore } from '../../../store/authStore'
 import { OrderAssigneeField } from '../../../components/OrderAssigneeField'
 import { OrderOptionField, type OrderDropdownName } from '../../../components/OrderOptionField'
@@ -327,10 +328,14 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
   const handleSave = async () => {
     if (!isOnline) { setError("You're offline."); return }
     if (!orderDescription.trim() || !customerName.trim()) { setError('Order Description and Customer Name are required.'); return }
+    const parsedOrderValue = isAdmin && orderValue !== '' ? Number(orderValue) : null
+    if (parsedOrderValue !== null && !Number.isFinite(parsedOrderValue)) {
+      setError('Enter a valid order value.')
+      return
+    }
     setLoading(true)
     setError('')
     try {
-      const parsedOrderValue = isAdmin && orderValue.trim() !== '' ? parseFloat(orderValue) : null
       await orderService.updateOrder(order.id, {
         order_description: orderDescription.trim(), order_source: orderSource || undefined, customer_name: customerName.trim(),
         contact_number: contactNumber.trim(), description: description.trim(),
@@ -367,9 +372,6 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           style={E.body}
           contentContainerStyle={E.bodyContent}
           keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => {
-            if (activeOption === 'assignees') formScrollRef.current?.scrollToEnd({ animated: true })
-          }}
         >
           {error ? <View style={E.errorBox}><Text style={E.errorText}>{error}</Text></View> : null}
 
@@ -408,8 +410,8 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
           <TextInput
             style={[E.input, focusedField === 'contactNumber' && { borderColor: '#6366F1', borderWidth: 1.5 }]}
             value={contactNumber}
-            onChangeText={setContactNumber}
-            keyboardType="phone-pad"
+            onChangeText={text => setContactNumber(contactNumberDigits(text))}
+            inputMode="numeric"
             onFocus={() => setFocusedField('contactNumber')}
             onBlur={() => setFocusedField(null)}
           />
@@ -439,13 +441,15 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
                   <TextInput
                     style={[{ flex: 1, fontSize: 16, color: '#0F172A', padding: 0 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
                     value={orderValue}
-                    onChangeText={setOrderValue}
-                    keyboardType="numeric"
+                    onChangeText={text => {
+                      const amount = orderValueInput(text)
+                      if (amount !== undefined) setOrderValue(amount)
+                    }}
+                    inputMode="decimal"
                     placeholder="e.g. 5000"
                     placeholderTextColor="#94A3B8"
                     onFocus={() => setFocusedField('orderValue')}
                     onBlur={() => setFocusedField(null)}
-                    {...({ onWheel: Platform.OS === 'web' ? (e: any) => e.target.blur() : undefined })}
                   />
                 </View>
               </View>
@@ -568,8 +572,10 @@ export function EditOrderSheet({ order, onClose, onSaved }: {
             assignedTo={assignedTo}
             onChange={setAssignedTo}
             open={activeOption === 'assignees'}
-            onOpenChange={open => setActiveOption(open ? 'assignees' : null)}
-            style={E.input}
+            onOpenChange={open => {
+              Keyboard.dismiss()
+              setActiveOption(open ? 'assignees' : null)
+            }}
           />
         </ScrollView>
         <View style={[E.footer, { paddingBottom: Math.max(insets.bottom + 8, 16) }]}>

@@ -8,6 +8,7 @@ import { router, useLocalSearchParams } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import DateTimePicker from '@react-native-community/datetimepicker'
 import { formatDate, fmt12hrStr, localDateStr, datePickerToIST, timePickerToIST } from '../../utils/date'
+import { contactNumberDigits, orderValueInput } from '../../utils/orderFormNumbers'
 import { orderService, Order, UserOption } from '../../services/orderService'
 import { staffPortalApi } from '../../services/portalService'
 import { useAuthStore } from '../../store/authStore'
@@ -15,6 +16,7 @@ import { useOrderSocket } from '../../hooks/useOrderSocket'
 import { useNetworkStatus } from '../../hooks/useNetworkStatus'
 import { OfflineBanner } from '../../components/OfflineBanner'
 import { CardSkeleton } from '../../components/CardSkeleton'
+import { OrderAssigneeField } from '../../components/OrderAssigneeField'
 import { BulkOrderCheckbox, BulkOrderControls, BulkOrderSelectButton } from '../../components/BulkOrderControls'
 import { useBulkOrders } from '../../hooks/useBulkOrders'
 import { useNotifications } from '../../hooks/useNotifications'
@@ -625,8 +627,8 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
           <TextInput
             style={[F.input, focusedField === 'contactNumber' && { borderColor: '#6366F1', borderWidth: 1.5 }]}
             value={contactNumber}
-            onChangeText={setContactNumber}
-            keyboardType="phone-pad"
+            onChangeText={text => setContactNumber(contactNumberDigits(text))}
+            inputMode="numeric"
             onFocus={() => setFocusedField('contactNumber')}
             onBlur={() => setFocusedField(null)}
           />
@@ -662,17 +664,14 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
                     style={[{ flex: 1, fontSize: 16, color: '#0F172A', padding: 0 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
                     value={orderValue}
                     onChangeText={text => {
-                      const amount = text.replace(',', '.')
-                      if (/^[0-9]*(\.[0-9]{0,2})?$/.test(amount)) {
-                        setOrderValue(amount)
-                      }
+                      const amount = orderValueInput(text)
+                      if (amount !== undefined) setOrderValue(amount)
                     }}
                     inputMode="decimal"
                     placeholder="e.g. 5000"
                     placeholderTextColor="#94A3B8"
                     onFocus={() => setFocusedField('orderValue')}
                     onBlur={() => setFocusedField(null)}
-                    {...({ onWheel: Platform.OS === 'web' ? (e: any) => e.target.blur() : undefined })}
                   />
                 </View>
               </View>
@@ -814,29 +813,13 @@ function OrderFormModal({ visible, order, onClose, onRefresh }: OrderFormProps) 
             )}
           </View>
           <Text style={F.label}>Assign To</Text>
-          <TouchableOpacity style={[F.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]} onPress={() => setAssignOpen(o => !o)}>
-            <Text style={{ fontSize: 15, color: assignedTo.length > 0 ? '#0F172A' : '#94A3B8' }} numberOfLines={1}>
-              {assignedTo.length === 0 ? '— Unassigned —' : users.filter(u => assignedTo.includes(u.id)).map(u => u.name.split(' ')[0]).join(', ')}
-            </Text>
-            <Ionicons name={assignOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#94A3B8" />
-          </TouchableOpacity>
-          {assignOpen && (
-            <View style={F.assignList}>
-              <TouchableOpacity style={[F.assignRow, assignedTo.length === 0 && F.assignRowActive]} onPress={() => setAssignedTo([])}>
-                <Text style={[F.assignText, assignedTo.length === 0 && { color: '#0F172A', fontWeight: '700' }]}>— Unassigned —</Text>
-                {assignedTo.length === 0 && <Ionicons name="checkmark-circle" size={18} color="#0F172A" />}
-              </TouchableOpacity>
-              {users.map(u => {
-                const selected = assignedTo.includes(u.id)
-                return (
-                  <TouchableOpacity key={u.id} style={[F.assignRow, selected && F.assignRowActive]} onPress={() => setAssignedTo(prev => prev.includes(u.id) ? prev.filter(id => id !== u.id) : [...prev, u.id])}>
-                    <Text style={[F.assignText, selected && { color: '#0F172A', fontWeight: '700' }]}>{u.name}</Text>
-                    {selected ? <Ionicons name="checkbox" size={20} color="#0F172A" /> : <Ionicons name="square-outline" size={20} color="#CBD5E1" />}
-                  </TouchableOpacity>
-                )
-              })}
-            </View>
-          )}
+          <OrderAssigneeField
+            users={users}
+            assignedTo={assignedTo}
+            onChange={setAssignedTo}
+            open={assignOpen}
+            onOpenChange={setAssignOpen}
+          />
           {/* PORTAL HIDDEN: "Generate customer portal link" checkbox removed — see docs/portal-hidden.md to restore */}
           <TouchableOpacity style={F.submitBtn} onPress={handleSubmit} disabled={loading}>
             {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={F.submitText}>{isEdit ? 'Save Changes' : 'Create Order'}</Text>}
@@ -1480,10 +1463,6 @@ const F = StyleSheet.create({
   chipRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   chip: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, borderWidth: 1.5, borderColor: '#F3F4F6', backgroundColor: '#FFFFFF' },
   chipText: { fontSize: 14, fontWeight: '600', color: '#6B7280' },
-  assignList: { borderWidth: 1, borderColor: '#F3F4F6', borderRadius: 16, overflow: 'hidden', backgroundColor: '#FFFFFF', flexDirection: 'column', marginTop: 10 },
-  assignRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#F9FAFB' },
-  assignRowActive: { backgroundColor: '#F8FAFC' },
-  assignText: { fontSize: 15, color: '#374151', fontWeight: '500' },
   submitBtn: { backgroundColor: '#6366F1', borderRadius: 16, paddingVertical: 16, alignItems: 'center', marginTop: 32, marginBottom: 40, shadowColor: '#6366F1', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8, elevation: 4 },
   submitText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   pickerOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },

@@ -9,7 +9,43 @@ import (
 	"net/mail"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestScheduledOrderReportUsesClosedISTPeriods(t *testing.T) {
+	for _, tc := range []struct {
+		kind, start, end, label string
+	}{
+		{"daily", "2026-12-31", "2027-01-01", "2026-12-31"},
+		{"monthly", "2026-12-01", "2027-01-01", "2026-12"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			from, err := time.ParseInLocation(auditDateLayout, tc.start, ist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			period, title := scheduledOrderReport(tc.kind, from)
+			if period.label != tc.label || period.to.Format(auditDateLayout) != tc.end ||
+				period.to.Location() != ist || !strings.Contains(title, "Orders by Creation Date") {
+				t.Fatalf("unexpected scheduled report: %v, %s", period, title)
+			}
+
+			records := [][]string{csvHeader}
+			for _, created := range []time.Time{period.from.Add(-time.Minute), period.from, period.to.Add(-time.Minute), period.to} {
+				row := make([]string, len(csvHeader))
+				row[10] = created.Format(auditTimestampLayout)
+				records = append(records, row)
+			}
+			rows, err := filterOrderRows(records, period)
+			if err != nil || len(rows) != 3 {
+				t.Fatalf("expected the header and two orders created in the period, got %d rows: %v", len(rows), err)
+			}
+			if got := orderReportSummary(rows); got != "Orders in the exported snapshot: 2\n" {
+				t.Fatalf("unexpected order summary: %q", got)
+			}
+		})
+	}
+}
 
 func TestAuditEmailIncludesCSVAttachment(t *testing.T) {
 	for _, tc := range []struct {
